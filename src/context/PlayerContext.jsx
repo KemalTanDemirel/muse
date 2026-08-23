@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Storage } from '../services/storage';
-import { reportPlaybackStart, reportPlaybackProgress, reportPlaybackStopped, toggleFavorite as apiToggleFavorite, getTrackLyrics } from '../services/jellyfin';
+import { reportPlaybackStart, reportPlaybackProgress, toggleFavorite as apiToggleFavorite, getTrackLyrics } from '../services/jellyfin';
 import { useAuth } from './AuthContext';
+import { parseLrc } from '../services/lyrics';
 
 const PlayerContext = createContext(null);
 
@@ -28,27 +29,25 @@ export function PlayerProvider({ children }) {
 
   const audioRef = useRef(new Audio());
   const scrobbleTimerRef = useRef(null);
+  // Refs to avoid stale closures in media-key handler
+  const queueRef = useRef(queue);
+  const queueIndexRef = useRef(queueIndex);
+  const isPlayingRef = useRef(isPlaying);
+  const currentTrackRef = useRef(currentTrack);
+
+  useEffect(() => { queueRef.current = queue; }, [queue]);
+  useEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+  useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
 
   // Load offline tracks
   useEffect(() => {
     if (window.electronAPI?.getOfflineTracks) {
       window.electronAPI.getOfflineTracks().then(tracks => {
-        if (tracks) setOfflineTracks(tracks);
-      });
+        if (Array.isArray(tracks)) setOfflineTracks(tracks);
+      }).catch(() => {});
     }
   }, []);
-
-  // Media keys
-  useEffect(() => {
-    if (window.electronAPI?.onMediaKey) {
-      const unsubscribe = window.electronAPI.onMediaKey((key) => {
-        if (key === 'play-pause') togglePlay();
-        if (key === 'next') nextTrack();
-        if (key === 'prev') prevTrack();
-      });
-      return unsubscribe;
-    }
-  }, [currentTrack, isPlaying, queueIndex, queue]);
 
   // Audio volume
   useEffect(() => {
@@ -57,43 +56,206 @@ export function PlayerProvider({ children }) {
     }
   }, [volume, isMuted]);
 
+  // Scrobble progress to Jellyfin
+  useEffect(() => {
+    if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
+    if (isPlaying && isConnected && currentTrack) {
+      scrobbleTimerRef.current = setInterval(() => {
+        reportPlaybackProgress(serverUrl, token, currentTrack.id, audioRef.current.currentTime, false);
+      }, 10000);
+    }
+    return () => {
+      if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
+    };
+  }, [isPlaying, currentTrack, isConnected, serverUrl, token]);
+
+  const updateDiscord = useCallback((playingState) => {
+    const track = currentTrackRef.current;
+    if (window.electronAPI?.setDiscordRPC && track) {
+      window.electronAPI.setDiscordRPC({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: audioRef.current.duration || track.duration || 0,
+        position: audioRef.current.currentTime || 0,
+        isPlaying: playingState,
+        coverUrl: track.imageUrl || '',
+      });
+    }
+  }, []);
+
+  const playTrack = useCallback(async (track, newQueue = null, index = 0) => {
+    if (!track) return;
+    setCurrentTrack(track);
+    currentTrackRef.current = track;
+
+    if (newQueue) {
+      setQueue(newQueue);
+      queueRef.current = newQueue;
+      setQueueIndex(index);
+      queueIndexRef.current = index;
+    }
+
+    if (track.ambientColor) {
+      setAmbientColor(track.ambientColor);
+      document.documentElement.style.setProperty('--ambient-color', track.ambientColor);
+    } else {
+      const defaultGlow = 'rgba(30, 215, 96, 0.2)';
+      setAmbientColor(defaultGlow);
+      document.documentElement.style.setProperty('--ambient-color', defaultGlow);
+    }
+
+    let streamSource = track.streamUrl;
+    if (window.electronAPI?.getOfflineAudioUrl) {
+      try {
+        const offlineUrl = await window.electronAPI.getOfflineAudioUrl(track.id);
+        if (offlineUrl) streamSource = offlineUrl;
+      } catch {}
+    }
+
+    const audio = audioRef.current;
+    audio.src = streamSource;
+    audio.load();
+    audio.play().catch(e => console.log('Playback start:', e.message));
+
+    // Lyrics handling - support both string LRC and array
+    if (Array.isArray(track.lyrics) && track.lyrics.length > 0) {
+      setLyrics(track.lyrics);
+    } else if (typeof track.lyrics === 'string') {
+      setLyrics(parseLrc(track.lyrics));
+    } else if (isConnected) {
+      getTrackLyrics(serverUrl, token, track.id).then(lrc => {
+        if (!lrc) setLyrics([]);
+        else if (Array.isArray(lrc)) setLyrics(lrc);
+        else if (typeof lrc === 'string') setLyrics(parseLrc(lrc));
+        else setLyrics([]);
+      }).catch(() => setLyrics([]));
+    } else {
+      setLyrics([]);
+    }
+  }, [isConnected, serverUrl, token]);
+
+  const togglePlay = useCallback(() => {
+    const q = queueRef.current;
+    const track = currentTrackRef.current;
+    if (!track && q.length > 0) {
+      playTrack(q[0], q, 0);
+      return;
+    }
+    if (isPlayingRef.current) {
+      audioRef.current.pause();
+    } else {
+      audioRef.current.play().catch(() => {});
+    }
+  }, [playTrack]);
+
+  const getNextIndex = useCallback(() => {
+    const q = queueRef.current;
+    const idx = queueIndexRef.current;
+    if (q.length === 0) return -1;
+    if (isShuffle) {
+      if (q.length === 1) return 0;
+      let next;
+      // Avoid immediate repeat
+      do {
+        next = Math.floor(Math.random() * q.length);
+      } while (next === idx);
+      return next;
+    }
+    let nextIdx = idx + 1;
+    if (nextIdx >= q.length) {
+      if (repeatMode === 'all') return 0;
+      return -1;
+    }
+    return nextIdx;
+  }, [isShuffle, repeatMode]);
+
+  const nextTrack = useCallback(() => {
+    const nextIdx = getNextIndex();
+    if (nextIdx === -1) return;
+    const q = queueRef.current;
+    queueIndexRef.current = nextIdx;
+    setQueueIndex(nextIdx);
+    playTrack(q[nextIdx], q, nextIdx);
+  }, [getNextIndex, playTrack]);
+
+  const prevTrack = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio.currentTime > 3) {
+      audio.currentTime = 0;
+      return;
+    }
+    const q = queueRef.current;
+    if (q.length === 0) return;
+    let prevIdx = queueIndexRef.current - 1;
+    if (prevIdx < 0) {
+      if (repeatMode === 'all' || isShuffle) prevIdx = q.length - 1;
+      else {
+        audio.currentTime = 0;
+        return;
+      }
+    }
+    queueIndexRef.current = prevIdx;
+    setQueueIndex(prevIdx);
+    playTrack(q[prevIdx], q, prevIdx);
+  }, [playTrack, repeatMode, isShuffle]);
+
+  // Media keys - stable subscription with refs
+  useEffect(() => {
+    if (!window.electronAPI?.onMediaKey) return;
+    const unsubscribe = window.electronAPI.onMediaKey((key) => {
+      if (key === 'play-pause') togglePlay();
+      if (key === 'next') nextTrack();
+      if (key === 'prev') prevTrack();
+      if (key === 'stop') audioRef.current.pause();
+    });
+    return unsubscribe;
+  }, [togglePlay, nextTrack, prevTrack]);
+
   // Audio listeners
   useEffect(() => {
     const audio = audioRef.current;
 
     const onPlay = () => {
       setIsPlaying(true);
+      isPlayingRef.current = true;
       updateDiscord(true);
-      if (isConnected && currentTrack) {
-        reportPlaybackStart(serverUrl, token, currentTrack.id);
+      if (isConnected && currentTrackRef.current) {
+        reportPlaybackStart(serverUrl, token, currentTrackRef.current.id);
       }
     };
 
     const onPause = () => {
       setIsPlaying(false);
+      isPlayingRef.current = false;
       updateDiscord(false);
-      if (isConnected && currentTrack) {
-        reportPlaybackProgress(serverUrl, token, currentTrack.id, audio.currentTime, true);
+      if (isConnected && currentTrackRef.current) {
+        reportPlaybackProgress(serverUrl, token, currentTrackRef.current.id, audio.currentTime, true);
       }
     };
 
     const onTimeUpdate = () => {
       setCurrentTime(audio.currentTime);
-      setDuration(audio.duration || currentTrack?.duration || 0);
+      setDuration(audio.duration || currentTrackRef.current?.duration || 0);
     };
 
     const onEnded = () => {
       if (repeatMode === 'one') {
         audio.currentTime = 0;
-        audio.play();
+        audio.play().catch(() => {});
       } else {
         nextTrack();
       }
     };
 
-    const onError = (e) => {
-      console.error('Audio playback error:', e);
+    const onError = () => {
+      console.error('Audio playback error:', audio.error);
       setIsPlaying(false);
+      isPlayingRef.current = false;
+      // Auto-skip on error if repeat not 'one'
+      if (repeatMode !== 'one' && queueRef.current.length > 1) {
+        setTimeout(() => nextTrack(), 800);
+      }
     };
 
     audio.addEventListener('play', onPlay);
@@ -109,123 +271,20 @@ export function PlayerProvider({ children }) {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [currentTrack, repeatMode, isConnected, serverUrl, token]);
-
-  // Scrobble progress to Jellyfin
-  useEffect(() => {
-    if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
-    if (isPlaying && isConnected && currentTrack) {
-      scrobbleTimerRef.current = setInterval(() => {
-        reportPlaybackProgress(serverUrl, token, currentTrack.id, audioRef.current.currentTime, false);
-      }, 10000);
-    }
-    return () => {
-      if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
-    };
-  }, [isPlaying, currentTrack, isConnected, serverUrl, token]);
-
-  const updateDiscord = (playingState) => {
-    if (window.electronAPI?.setDiscordRPC && currentTrack) {
-      window.electronAPI.setDiscordRPC({
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album,
-        duration: audioRef.current.duration || currentTrack.duration || 0,
-        position: audioRef.current.currentTime || 0,
-        isPlaying: playingState,
-        coverUrl: currentTrack.imageUrl || '',
-      });
-    }
-  };
-
-  const playTrack = async (track, newQueue = null, index = 0) => {
-    if (!track) return;
-    setCurrentTrack(track);
-
-    if (newQueue) {
-      setQueue(newQueue);
-      setQueueIndex(index);
-    }
-
-    if (track.ambientColor) {
-      setAmbientColor(track.ambientColor);
-      document.documentElement.style.setProperty('--ambient-color', track.ambientColor);
-    } else {
-      const defaultGlow = 'rgba(30, 215, 96, 0.2)';
-      setAmbientColor(defaultGlow);
-      document.documentElement.style.setProperty('--ambient-color', defaultGlow);
-    }
-
-    let streamSource = track.streamUrl;
-    if (window.electronAPI?.getOfflineAudioUrl) {
-      const offlineUrl = await window.electronAPI.getOfflineAudioUrl(track.id);
-      if (offlineUrl) streamSource = offlineUrl;
-    }
-
-    audioRef.current.src = streamSource;
-    audioRef.current.play().catch(e => console.log('Playback start:', e));
-
-    if (track.lyrics) {
-      setLyrics(track.lyrics);
-    } else if (isConnected) {
-      getTrackLyrics(serverUrl, token, track.id).then(lrc => {
-        if (lrc) setLyrics(lrc);
-        else setLyrics([]);
-      });
-    } else {
-      setLyrics([]);
-    }
-  };
-
-  const togglePlay = () => {
-    if (!currentTrack && queue.length > 0) {
-      playTrack(queue[0], queue, 0);
-      return;
-    }
-    if (isPlaying) {
-      audioRef.current.pause();
-    } else {
-      audioRef.current.play();
-    }
-  };
-
-  const nextTrack = () => {
-    if (queue.length === 0) return;
-    let nextIdx = queueIndex + 1;
-    if (isShuffle) {
-      nextIdx = Math.floor(Math.random() * queue.length);
-    } else if (nextIdx >= queue.length) {
-      if (repeatMode === 'all') nextIdx = 0;
-      else return;
-    }
-    setQueueIndex(nextIdx);
-    playTrack(queue[nextIdx], queue, nextIdx);
-  };
-
-  const prevTrack = () => {
-    if (audioRef.current.currentTime > 3) {
-      audioRef.current.currentTime = 0;
-      return;
-    }
-    if (queue.length === 0) return;
-    let prevIdx = queueIndex - 1;
-    if (prevIdx < 0) {
-      prevIdx = queue.length - 1;
-    }
-    setQueueIndex(prevIdx);
-    playTrack(queue[prevIdx], queue, prevIdx);
-  };
+  }, [repeatMode, isConnected, serverUrl, token, updateDiscord, nextTrack]);
 
   const seek = (timeInSeconds) => {
-    audioRef.current.currentTime = timeInSeconds;
-    setCurrentTime(timeInSeconds);
-    updateDiscord(isPlaying);
+    const clamped = Math.max(0, Math.min(timeInSeconds, audioRef.current.duration || timeInSeconds));
+    audioRef.current.currentTime = clamped;
+    setCurrentTime(clamped);
+    updateDiscord(isPlayingRef.current);
   };
 
   const changeVolume = (vol) => {
-    setVolume(vol);
-    Storage.setVolume(vol);
-    if (isMuted && vol > 0) {
+    const clamped = Math.min(1, Math.max(0, Number(vol) || 0));
+    setVolume(clamped);
+    Storage.setVolume(clamped);
+    if (isMuted && clamped > 0) {
       setIsMuted(false);
       Storage.setMuted(false);
     }
@@ -252,6 +311,7 @@ export function PlayerProvider({ children }) {
   };
 
   const toggleFavorite = async (track) => {
+    if (!track?.id) return;
     const isFav = favorites.includes(track.id);
     const newFavs = isFav ? favorites.filter(id => id !== track.id) : [...favorites, track.id];
     setFavorites(newFavs);
@@ -263,13 +323,38 @@ export function PlayerProvider({ children }) {
   };
 
   const downloadTrack = async (track) => {
-    if (!window.electronAPI?.downloadTrack) return;
+    if (!track?.id || !track?.streamUrl) {
+      alert('İndirilecek parça bilgisi eksik.');
+      return;
+    }
+    if (!window.electronAPI?.downloadTrack) {
+      // Browser fallback: direct download via anchor tag
+      try {
+        const a = document.createElement('a');
+        a.href = track.streamUrl;
+        const safeName = `${track.artist} - ${track.title}`.replace(/[\\/:*?"<>|]/g, '_');
+        a.download = `${safeName}.mp3`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (err) {
+        console.error('Browser download failed:', err);
+      }
+      return;
+    }
+    if (offlineTracks.some(t => t.id === track.id)) return;
     setDownloadingIds(prev => new Set(prev).add(track.id));
     try {
       const res = await window.electronAPI.downloadTrack(track);
       if (res.success) {
         setOfflineTracks(prev => [...prev.filter(t => t.id !== track.id), res.track]);
+      } else {
+        console.error('Download failed:', res.error);
+        alert(`İndirme başarısız: ${res.error}`);
       }
+    } catch (err) {
+      console.error('Download error:', err);
+      alert(`İndirme hatası: ${err.message}`);
     } finally {
       setDownloadingIds(prev => {
         const next = new Set(prev);
@@ -284,6 +369,8 @@ export function PlayerProvider({ children }) {
     const res = await window.electronAPI.deleteOfflineTrack(trackId);
     if (res.success) {
       setOfflineTracks(prev => prev.filter(t => t.id !== trackId));
+    } else {
+      alert(`Silme başarısız: ${res.error}`);
     }
   };
 

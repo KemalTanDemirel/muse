@@ -1,14 +1,19 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const https = require('https');
-const http = require('http');
+// http/https removed - using Electron net.fetch for downloads
 
 let mainWindow = null;
 let discordClient = null;
-const DISCORD_CLIENT_ID = '1215438888888888888';
+// Use env var if provided, otherwise placeholder (RPC will be skipped gracefully)
+const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1215438888888888888';
+const isPlaceholderDiscordId = DISCORD_CLIENT_ID === '1215438888888888888';
 
 function setupDiscordRPC() {
+  if (isPlaceholderDiscordId) {
+    console.log('Discord RPC skipped: placeholder Client ID (set DISCORD_CLIENT_ID env)');
+    return;
+  }
   try {
     const DiscordRPC = require('discord-rpc');
     DiscordRPC.register(DISCORD_CLIENT_ID);
@@ -85,6 +90,10 @@ function saveOfflineMetadata(meta) {
   fs.writeFileSync(getOfflineMetadataPath(), JSON.stringify(meta, null, 2), 'utf8');
 }
 
+function isValidTrackId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9-_]{4,64}$/.test(id);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -97,7 +106,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
-      webSecurity: false, // Disables CORS restrictions for local home server IPs
+      // webSecurity disabled to allow local Jellyfin IPs (http://192.168.x.x:8096) without CORS.
+      // Alternative: enable and inject CORS headers via session.webRequest - kept false for simplicity.
+      webSecurity: false,
     },
     title: 'Muse',
   });
@@ -138,8 +149,18 @@ function createWindow() {
 
 app.whenReady().then(() => {
   protocol.handle('offline-audio', (request) => {
-    const trackId = request.url.replace('offline-audio://', '').split('?')[0];
-    const filePath = path.join(getOfflineDir(), `${trackId}.audio`);
+    const rawId = request.url.replace('offline-audio://', '').split('?')[0];
+    if (!isValidTrackId(rawId)) {
+      return new Response('Invalid track id', { status: 400 });
+    }
+    const filePath = path.join(getOfflineDir(), `${rawId}.audio`);
+    // Prevent path traversal
+    if (!filePath.startsWith(getOfflineDir())) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (!fs.existsSync(filePath)) {
+      return new Response('Not found', { status: 404 });
+    }
     return net.fetch(`file://${filePath}`);
   });
 
@@ -183,44 +204,60 @@ ipcMain.on('discord-rpc-clear', () => {
 
 ipcMain.handle('track-download', async (_event, track) => {
   try {
+    if (!track?.id || !track?.streamUrl) throw new Error('Invalid track data');
+    if (!isValidTrackId(track.id)) throw new Error('Invalid track ID format');
+    // Basic URL validation
+    let parsedUrl;
+    try { parsedUrl = new URL(track.streamUrl); } catch { throw new Error('Invalid stream URL'); }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Unsupported protocol');
+
     const offlineDir = getOfflineDir();
     const filePath = path.join(offlineDir, `${track.id}.audio`);
 
-    await new Promise((resolve, reject) => {
-      const fileStream = fs.createWriteStream(filePath);
-      const client = track.streamUrl.startsWith('https') ? https : http;
-      
-      const req = client.get(track.streamUrl, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          client.get(res.headers.location, (redRes) => {
-            redRes.pipe(fileStream);
-            fileStream.on('finish', () => fileStream.close(resolve));
-          }).on('error', reject);
-          return;
-        }
-        res.pipe(fileStream);
-        fileStream.on('finish', () => {
-          fileStream.close(resolve);
-        });
-      });
+    // Use Electron's net module for proper auth, redirect, and CORS handling
+    const response = await net.fetch(track.streamUrl);
 
-      req.on('error', (err) => {
-        fs.unlink(filePath, () => {});
-        reject(err);
-      });
-    });
+    if (!response.ok) {
+      throw new Error(`Download failed with HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const arrayBuffer = await response.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    if (buffer.length < 1024) {
+      throw new Error('Downloaded file is too small, likely an error response');
+    }
+
+    // Atomic write: write to temp then rename
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, filePath);
 
     const meta = readOfflineMetadata();
     meta[track.id] = {
-      ...track,
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      artistId: track.artistId || '',
+      album: track.album,
+      albumId: track.albumId || '',
+      duration: track.duration,
+      trackNumber: track.trackNumber || 1,
+      imageUrl: track.imageUrl || '',
+      streamUrl: track.streamUrl,
       downloadedAt: Date.now(),
       localPath: filePath,
+      fileSize: buffer.length,
     };
     saveOfflineMetadata(meta);
 
     return { success: true, track: meta[track.id] };
   } catch (err) {
     console.error('Download failed:', err);
+    const filePath = path.join(getOfflineDir(), `${track.id}.audio`);
+    if (fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch (e) {}
+    }
     return { success: false, error: err.message };
   }
 });
@@ -232,8 +269,10 @@ ipcMain.handle('track-get-offline', () => {
 
 ipcMain.handle('track-delete-offline', (_event, trackId) => {
   try {
+    if (!isValidTrackId(trackId)) return { success: false, error: 'Invalid track ID' };
     const meta = readOfflineMetadata();
     const filePath = path.join(getOfflineDir(), `${trackId}.audio`);
+    if (!filePath.startsWith(getOfflineDir())) return { success: false, error: 'Forbidden' };
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
@@ -246,6 +285,7 @@ ipcMain.handle('track-delete-offline', (_event, trackId) => {
 });
 
 ipcMain.handle('track-get-offline-url', (_event, trackId) => {
+  if (!isValidTrackId(trackId)) return null;
   const meta = readOfflineMetadata();
   if (meta[trackId]) {
     return `offline-audio://${trackId}`;

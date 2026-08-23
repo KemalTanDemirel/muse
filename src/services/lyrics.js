@@ -1,27 +1,35 @@
 /**
- * Lyrics parser & synchronizer
+ * Lyrics parser & synchronizer - improved handling for 2/3 digit ms
  */
 
 export function parseLrc(lrcText) {
   if (!lrcText) return [];
-  if (Array.isArray(lrcText)) return lrcText;
+  if (Array.isArray(lrcText)) return lrcText.filter(i => i && typeof i.time === 'number');
 
   const lines = lrcText.split('\n');
   const result = [];
-  const timeRegex = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/g;
+  // Supports [mm:ss.xx] , [mm:ss.xxx] , [mm:ss] and multiple tags per line
+  const timeRegex = /\[(\d{1,3}):(\d{2})(?:\.(\d{2,3}))?\]/g;
 
-  for (const line of lines) {
-    const matches = [...line.matchAll(timeRegex)];
-    const text = line.replace(timeRegex, '').trim();
+  for (const rawLine of lines) {
+    if (!rawLine.trim()) continue;
+    const matches = [...rawLine.matchAll(timeRegex)];
+    const text = rawLine.replace(timeRegex, '').trim();
+    if (matches.length === 0 || !text) continue;
 
-    if (matches.length > 0 && text) {
-      for (const match of matches) {
-        const min = parseInt(match[1], 10);
-        const sec = parseInt(match[2], 10);
-        const ms = parseFloat('0.' + match[3]);
-        const timeInSeconds = min * 60 + sec + ms;
-        result.push({ time: timeInSeconds, text });
+    for (const match of matches) {
+      const min = parseInt(match[1], 10);
+      const sec = parseInt(match[2], 10);
+      let frac = 0;
+      if (match[3]) {
+        if (match[3].length === 2) frac = parseInt(match[3], 10) / 100;
+        else if (match[3].length === 3) frac = parseInt(match[3], 10) / 1000;
+        else frac = parseFloat(`0.${match[3]}`);
       }
+      // Validate time ranges
+      if (Number.isNaN(min) || Number.isNaN(sec) || sec >= 60) continue;
+      const timeInSeconds = min * 60 + sec + frac;
+      result.push({ time: timeInSeconds, text });
     }
   }
 
@@ -30,12 +38,17 @@ export function parseLrc(lrcText) {
 
 export function getActiveLyricIndex(lyrics, currentTime) {
   if (!lyrics || lyrics.length === 0) return -1;
+  // Binary search for better performance on long lyrics
+  let low = 0;
+  let high = lyrics.length - 1;
   let activeIndex = -1;
-  for (let i = 0; i < lyrics.length; i++) {
-    if (currentTime >= lyrics[i].time) {
-      activeIndex = i;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (currentTime >= lyrics[mid].time) {
+      activeIndex = mid;
+      low = mid + 1;
     } else {
-      break;
+      high = mid - 1;
     }
   }
   return activeIndex;

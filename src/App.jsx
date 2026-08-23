@@ -37,29 +37,46 @@ export default function App() {
     playlists: []
   });
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
+  const [libraryError, setLibraryError] = useState(null);
+
+  const loadLibrary = async () => {
+    if (!isConnected || !serverUrl || !token || !userId) {
+      setLibraryData({ artists: [], albums: [], tracks: [], playlists: [] });
+      setLibraryError(null);
+      return;
+    }
+    setIsLoadingLibrary(true);
+    setLibraryError(null);
+    try {
+      const results = await Promise.allSettled([
+        getArtists(serverUrl, token, userId),
+        getAlbums(serverUrl, token, userId),
+        getTracks(serverUrl, token, userId),
+        getPlaylists(serverUrl, token, userId),
+      ]);
+      const [artistsR, albumsR, tracksR, playlistsR] = results;
+      const artists = artistsR.status === 'fulfilled' ? artistsR.value : [];
+      const albums = albumsR.status === 'fulfilled' ? albumsR.value : [];
+      const tracks = tracksR.status === 'fulfilled' ? tracksR.value : [];
+      const playlists = playlistsR.status === 'fulfilled' ? playlistsR.value : [];
+      const failed = results.filter(r => r.status === 'rejected');
+      if (failed.length === results.length) {
+        throw new Error('Tüm kütüphane istekleri başarısız - sunucu veya ağ hatası');
+      }
+      if (failed.length > 0) {
+        console.warn('Partial library load failures:', failed.map(f => f.reason?.message));
+      }
+      setLibraryData({ artists, albums, tracks, playlists });
+    } catch (err) {
+      console.error('Failed to load Jellyfin music data:', err);
+      setLibraryError(err.message);
+    } finally {
+      setIsLoadingLibrary(false);
+    }
+  };
 
   useEffect(() => {
-    async function loadData() {
-      if (isConnected && serverUrl && token && userId) {
-        setIsLoadingLibrary(true);
-        try {
-          const [artists, albums, tracks, playlists] = await Promise.all([
-            getArtists(serverUrl, token, userId).catch(() => []),
-            getAlbums(serverUrl, token, userId).catch(() => []),
-            getTracks(serverUrl, token, userId).catch(() => []),
-            getPlaylists(serverUrl, token, userId).catch(() => []),
-          ]);
-          setLibraryData({ artists, albums, tracks, playlists });
-        } catch (err) {
-          console.error('Failed to load Jellyfin music data:', err);
-        } finally {
-          setIsLoadingLibrary(false);
-        }
-      } else {
-        setLibraryData({ artists: [], albums: [], tracks: [], playlists: [] });
-      }
-    }
-    loadData();
+    loadLibrary();
   }, [isConnected, serverUrl, token, userId]);
 
   const navigateTo = (view, item = null) => {
@@ -188,6 +205,12 @@ export default function App() {
             />
           )}
 
+          {libraryError && (
+            <div style={{ position:'absolute', top:64, left:0, right:0, zIndex:90, background:'rgba(232,17,35,0.95)', color:'#fff', padding:'10px 20px', display:'flex', alignItems:'center', justifyContent:'space-between', fontSize:'13px' }}>
+              <span>Kütüphane yüklenemedi: {libraryError}</span>
+              <button onClick={loadLibrary} style={{ background:'#fff', color:'#e81123', border:'none', borderRadius:'16px', padding:'6px 14px', fontWeight:700, cursor:'pointer' }}>Yeniden Dene</button>
+            </div>
+          )}
           <LyricsPanel />
           <QueuePanel />
         </main>

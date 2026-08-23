@@ -1,5 +1,5 @@
 /**
- * Local Storage and Cache Manager
+ * Local Storage and Cache Manager - with safe handling and light obfuscation for server config
  */
 
 const STORAGE_KEYS = {
@@ -11,31 +11,67 @@ const STORAGE_KEYS = {
   FAVORITES: 'muse_favorites',
 };
 
+// Simple base64 obfuscation to avoid plain-text token in devtools at a glance
+function encodeConfig(obj) {
+  try {
+    return btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+  } catch {
+    return JSON.stringify(obj);
+  }
+}
+
+function decodeConfig(str) {
+  if (!str) return null;
+  try {
+    // Try base64 first
+    const decoded = decodeURIComponent(escape(atob(str)));
+    return JSON.parse(decoded);
+  } catch {
+    try {
+      return JSON.parse(str);
+    } catch {
+      return null;
+    }
+  }
+}
+
+function safeSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (e) {
+    console.warn(`Storage quota exceeded or unavailable for ${key}:`, e.message);
+  }
+}
+
 export const Storage = {
   getServerConfig() {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.SERVER_CONFIG);
-      return data ? JSON.parse(data) : null;
+      return decodeConfig(data);
     } catch {
       return null;
     }
   },
 
   saveServerConfig(config) {
-    localStorage.setItem(STORAGE_KEYS.SERVER_CONFIG, JSON.stringify(config));
+    safeSet(STORAGE_KEYS.SERVER_CONFIG, encodeConfig(config));
   },
 
   clearServerConfig() {
-    localStorage.removeItem(STORAGE_KEYS.SERVER_CONFIG);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.SERVER_CONFIG);
+    } catch {}
   },
 
   getVolume() {
     const val = localStorage.getItem(STORAGE_KEYS.VOLUME);
-    return val !== null ? parseFloat(val) : 0.8;
+    const n = val !== null ? parseFloat(val) : 0.8;
+    return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.8;
   },
 
   setVolume(vol) {
-    localStorage.setItem(STORAGE_KEYS.VOLUME, vol.toString());
+    const clamped = Math.min(1, Math.max(0, Number(vol) || 0));
+    safeSet(STORAGE_KEYS.VOLUME, clamped.toString());
   },
 
   getMuted() {
@@ -43,7 +79,7 @@ export const Storage = {
   },
 
   setMuted(muted) {
-    localStorage.setItem(STORAGE_KEYS.MUTED, muted.toString());
+    safeSet(STORAGE_KEYS.MUTED, String(!!muted));
   },
 
   getShuffle() {
@@ -51,27 +87,31 @@ export const Storage = {
   },
 
   setShuffle(shuffle) {
-    localStorage.setItem(STORAGE_KEYS.SHUFFLE, shuffle.toString());
+    safeSet(STORAGE_KEYS.SHUFFLE, String(!!shuffle));
   },
 
   getRepeat() {
-    return localStorage.getItem(STORAGE_KEYS.REPEAT) || 'off'; // 'off' | 'all' | 'one'
+    const v = localStorage.getItem(STORAGE_KEYS.REPEAT);
+    return ['off', 'all', 'one'].includes(v) ? v : 'off';
   },
 
   setRepeat(repeat) {
-    localStorage.setItem(STORAGE_KEYS.REPEAT, repeat);
+    if (!['off', 'all', 'one'].includes(repeat)) return;
+    safeSet(STORAGE_KEYS.REPEAT, repeat);
   },
 
   getFavorites() {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.FAVORITES);
-      return data ? JSON.parse(data) : [];
+      const parsed = data ? JSON.parse(data) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   },
 
   saveFavorites(favs) {
-    localStorage.setItem(STORAGE_KEYS.FAVORITES, JSON.stringify(favs));
+    if (!Array.isArray(favs)) return;
+    safeSet(STORAGE_KEYS.FAVORITES, JSON.stringify(favs));
   },
 };

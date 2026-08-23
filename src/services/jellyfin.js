@@ -18,41 +18,55 @@ function getAuthHeader(token = '') {
 export function normalizeServerUrl(url) {
   if (!url) return '';
   let clean = url.trim();
-  if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+  // Auto-prepend http if missing, strip trailing slashes
+  if (!/^https?:\/\//i.test(clean)) {
     clean = 'http://' + clean;
   }
   return clean.replace(/\/+$/, '');
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    return res;
+  } finally {
+    clearTimeout(id);
+  }
+}
+
 export async function pingServer(serverUrl) {
   const cleanUrl = normalizeServerUrl(serverUrl);
   try {
-    const res = await fetch(`${cleanUrl}/System/Info/Public`, {
+    const res = await fetchWithTimeout(`${cleanUrl}/System/Info/Public`, {
       headers: {
         'X-Emby-Authorization': getAuthHeader(),
       },
-    });
+    }, 8000);
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);
     return await res.json();
   } catch (err) {
+    if (err.name === 'AbortError') throw new Error('Jellyfin sunucusuna bağlanılamadı: zaman aşımı');
     throw new Error(`Jellyfin sunucusuna bağlanılamadı: ${err.message}`);
   }
 }
 
 export async function authenticateUser(serverUrl, username, password) {
   const cleanUrl = normalizeServerUrl(serverUrl);
+  if (!username?.trim()) throw new Error('Kullanıcı adı gerekli.');
   try {
-    const res = await fetch(`${cleanUrl}/Users/AuthenticateByName`, {
+    const res = await fetchWithTimeout(`${cleanUrl}/Users/AuthenticateByName`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Emby-Authorization': getAuthHeader(),
       },
       body: JSON.stringify({
-        Username: username,
-        Pw: password,
+        Username: username.trim(),
+        Pw: password || '',
       }),
-    });
+    }, 10000);
 
     if (!res.ok) {
       if (res.status === 401 || res.status === 400) {
@@ -62,6 +76,7 @@ export async function authenticateUser(serverUrl, username, password) {
     }
 
     const data = await res.json();
+    if (!data.AccessToken || !data.User?.Id) throw new Error('Sunucudan geçersiz yanıt alındı.');
     return {
       serverUrl: cleanUrl,
       token: data.AccessToken,
@@ -70,6 +85,7 @@ export async function authenticateUser(serverUrl, username, password) {
       serverId: data.ServerId,
     };
   } catch (err) {
+    if (err.name === 'AbortError') throw new Error('Giriş zaman aşımına uğradı.');
     throw new Error(err.message || 'Giriş yapılamadı.');
   }
 }
@@ -224,12 +240,16 @@ export async function toggleFavorite(serverUrl, token, userId, itemId, isFavorit
 export async function getTrackLyrics(serverUrl, token, itemId) {
   const cleanUrl = normalizeServerUrl(serverUrl);
   try {
-    const res = await fetch(`${cleanUrl}/Audio/${itemId}/Lyrics`, {
+    const res = await fetchWithTimeout(`${cleanUrl}/Audio/${itemId}/Lyrics`, {
       headers: { 'X-Emby-Authorization': getAuthHeader(token) },
-    });
+    }, 6000);
     if (!res.ok) return null;
     const data = await res.json();
-    return data.Lyrics || null;
+    // Jellyfin returns { Lyrics: [{Start, Text}] } or plain LRC string
+    if (Array.isArray(data?.Lyrics)) return data.Lyrics;
+    if (typeof data?.Lyrics === 'string') return data.Lyrics;
+    if (Array.isArray(data)) return data;
+    return null;
   } catch {
     return null;
   }
