@@ -65,7 +65,7 @@ Kendi ev sunucunuzda (NAS, Raspberry Pi, Home Server veya yerel PC) barındırd�
 
 ### 1. Projeyi Klonlayın veya İndirin
 ```bash
-git clone https://github.com/KULLANICI_ADINIZ/muse.git
+git clone https://github.com/KemalTanDemirel/muse.git
 cd muse
 ```
 
