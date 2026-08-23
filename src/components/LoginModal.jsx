@@ -1,0 +1,170 @@
+import React, { useState } from 'react';
+import { Server, X, Check, AlertCircle, Loader2, LogOut } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+
+export default function LoginModal() {
+  const {
+    isLoginModalOpen,
+    setIsLoginModalOpen,
+    isConnected,
+    serverUrl: currentServer,
+    username: currentUser,
+    login,
+    logout,
+    isLoading
+  } = useAuth();
+
+  const [serverUrl, setServerUrl] = useState(currentServer || 'http://localhost:8096');
+  const [username, setUsername] = useState(currentUser || '');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+
+  if (!isLoginModalOpen) return null;
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    const res = await login(serverUrl, username, password);
+    if (!res.success) {
+      setError(res.error || 'Bağlantı kurulamadı. Sunucu adresinizi (IP/Domain) ve bilgilerinizi kontrol edin.');
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={() => isConnected && setIsLoginModalOpen(false)}>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+        {isConnected && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              className="nav-history-btn"
+              onClick={() => setIsLoginModalOpen(false)}
+              title="Kapat"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        )}
+
+        <div style={{ textAlign: 'center', marginBottom: '16px' }}>
+          <div
+            style={{
+              width: '56px',
+              height: '56px',
+              borderRadius: '50%',
+              background: 'rgba(30, 215, 96, 0.15)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#1ed760',
+              marginBottom: '12px',
+            }}
+          >
+            <Server size={28} />
+          </div>
+          <h2 className="modal-title">Jellyfin Sunucu Bağlantısı</h2>
+          <p className="modal-subtitle">
+            Ev sunucunuzdaki müzik arşivini Muse masaüstü uygulamanıza bağlayın.
+          </p>
+        </div>
+
+        {error && (
+          <div
+            style={{
+              background: 'rgba(232, 17, 35, 0.15)',
+              border: '1px solid rgba(232, 17, 35, 0.4)',
+              color: '#ff6b6b',
+              padding: '10px 14px',
+              borderRadius: '6px',
+              fontSize: '13px',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <AlertCircle size={18} flexShrink={0} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {isConnected ? (
+          <div style={{ textAlign: 'center', padding: '16px 0' }}>
+            <div
+              style={{
+                background: 'rgba(30, 215, 96, 0.15)',
+                border: '1px solid rgba(30, 215, 96, 0.3)',
+                padding: '16px',
+                borderRadius: '8px',
+                marginBottom: '20px',
+              }}
+            >
+              <div style={{ color: '#1ed760', fontWeight: 700, fontSize: '15px', marginBottom: '4px' }}>
+                ✓ Jellyfin Sunucusuna Bağlı
+              </div>
+              <div style={{ fontSize: '13px', color: '#ccc' }}>Kullanıcı: <b>{currentUser}</b></div>
+              <div style={{ fontSize: '12px', color: '#888', marginTop: '2px' }}>{currentServer}</div>
+            </div>
+
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={logout}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+            >
+              <LogOut size={16} />
+              <span>Oturumu Kapat / Sunucuyu Değiştir</span>
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit}>
+            <div className="form-group">
+              <label className="form-label">Jellyfin Sunucu Adresi</label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="http://192.168.1.100:8096 veya https://jellyfin.domain"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Kullanıcı Adı</label>
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Jellyfin kullanıcı adı"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Şifre</label>
+              <input
+                type="password"
+                className="form-input"
+                placeholder="Şifreniz (varsa)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+
+            <button type="submit" className="btn-primary" disabled={isLoading}>
+              {isLoading ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                  <Loader2 size={18} className="spin" />
+                  <span>Bağlanılıyor...</span>
+                </div>
+              ) : (
+                'Jellyfin Sunucusuna Bağlan'
+              )}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

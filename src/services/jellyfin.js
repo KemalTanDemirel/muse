@@ -1,0 +1,290 @@
+/**
+ * Jellyfin REST API Client for Muse
+ */
+
+const CLIENT_NAME = 'Muse';
+const DEVICE_NAME = 'Windows Desktop';
+const DEVICE_ID = 'muse-windows-desktop-01';
+const VERSION = '1.0.0';
+
+function getAuthHeader(token = '') {
+  const base = `MediaBrowser Client="${CLIENT_NAME}", Device="${DEVICE_NAME}", DeviceId="${DEVICE_ID}", Version="${VERSION}"`;
+  if (token) {
+    return `${base}, Token="${token}"`;
+  }
+  return base;
+}
+
+export function normalizeServerUrl(url) {
+  if (!url) return '';
+  let clean = url.trim();
+  if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+    clean = 'http://' + clean;
+  }
+  return clean.replace(/\/+$/, '');
+}
+
+export async function pingServer(serverUrl) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    const res = await fetch(`${cleanUrl}/System/Info/Public`, {
+      headers: {
+        'X-Emby-Authorization': getAuthHeader(),
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+    return await res.json();
+  } catch (err) {
+    throw new Error(`Jellyfin sunucusuna bağlanılamadı: ${err.message}`);
+  }
+}
+
+export async function authenticateUser(serverUrl, username, password) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    const res = await fetch(`${cleanUrl}/Users/AuthenticateByName`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Emby-Authorization': getAuthHeader(),
+      },
+      body: JSON.stringify({
+        Username: username,
+        Pw: password,
+      }),
+    });
+
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 400) {
+        throw new Error('Kullanıcı adı veya şifre hatalı.');
+      }
+      throw new Error(`Giriş başarısız: HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    return {
+      serverUrl: cleanUrl,
+      token: data.AccessToken,
+      userId: data.User.Id,
+      username: data.User.Name,
+      serverId: data.ServerId,
+    };
+  } catch (err) {
+    throw new Error(err.message || 'Giriş yapılamadı.');
+  }
+}
+
+export async function getMusicLibraries(serverUrl, token, userId) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const res = await fetch(`${cleanUrl}/Users/${userId}/Views`, {
+    headers: {
+      'X-Emby-Authorization': getAuthHeader(token),
+    },
+  });
+  if (!res.ok) throw new Error('Kütüphaneler alınamadı.');
+  const data = await res.json();
+  return (data.Items || []).filter(item => item.CollectionType === 'music');
+}
+
+export async function getArtists(serverUrl, token, userId, parentId = '', search = '', limit = 100) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const params = new URLSearchParams({
+    IncludeItemTypes: 'MusicArtist',
+    Recursive: 'true',
+    SortBy: 'SortName',
+    SortOrder: 'Ascending',
+    Limit: limit.toString(),
+    EnableImages: 'true',
+  });
+  if (parentId) params.append('ParentId', parentId);
+  if (search) params.append('SearchTerm', search);
+
+  const res = await fetch(`${cleanUrl}/Artists?${params.toString()}`, {
+    headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+  });
+  if (!res.ok) throw new Error('Sanatçılar alınamadı.');
+  const data = await res.json();
+  return (data.Items || []).map(item => ({
+    id: item.Id,
+    name: item.Name,
+    overview: item.Overview || '',
+    trackCount: item.SongCount || 0,
+    imageUrl: item.ImageTags?.Primary ? `${cleanUrl}/Items/${item.Id}/Images/Primary?fillWidth=400&quality=90` : null,
+    backdropUrl: item.BackdropImageTags?.[0] ? `${cleanUrl}/Items/${item.Id}/Images/Backdrop/0?fillWidth=1200&quality=90` : null,
+  }));
+}
+
+export async function getAlbums(serverUrl, token, userId, artistId = '', parentId = '', search = '', limit = 100) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const params = new URLSearchParams({
+    IncludeItemTypes: 'MusicAlbum',
+    Recursive: 'true',
+    SortBy: 'SortName',
+    SortOrder: 'Ascending',
+    Limit: limit.toString(),
+    EnableImages: 'true',
+    Fields: 'ItemCounts,PrimaryImageAspectRatio,Genres,ProductionYear',
+  });
+  if (artistId) params.append('ArtistIds', artistId);
+  if (parentId) params.append('ParentId', parentId);
+  if (search) params.append('SearchTerm', search);
+
+  const res = await fetch(`${cleanUrl}/Users/${userId}/Items?${params.toString()}`, {
+    headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+  });
+  if (!res.ok) throw new Error('Albümler alınamadı.');
+  const data = await res.json();
+  return (data.Items || []).map(item => ({
+    id: item.Id,
+    name: item.Name,
+    artist: item.AlbumArtist || item.Artists?.[0] || 'Çeşitli Sanatçılar',
+    artistId: item.ArtistItems?.[0]?.Id || '',
+    year: item.ProductionYear || '',
+    songCount: item.ChildCount || 0,
+    imageUrl: item.ImageTags?.Primary ? `${cleanUrl}/Items/${item.Id}/Images/Primary?fillWidth=400&quality=90` : null,
+    ambientColor: 'rgba(29, 185, 84, 0.25)',
+  }));
+}
+
+export async function getTracks(serverUrl, token, userId, albumId = '', artistId = '', parentId = '', search = '', limit = 200) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const params = new URLSearchParams({
+    IncludeItemTypes: 'Audio',
+    Recursive: 'true',
+    SortBy: albumId ? 'ParentIndexNumber,IndexNumber,SortName' : 'SortName',
+    SortOrder: 'Ascending',
+    Limit: limit.toString(),
+    Fields: 'MediaSources,ItemCounts,Genres,AlbumArtist,Artists,ProductionYear,IndexNumber,ParentIndexNumber',
+    EnableImages: 'true',
+  });
+  if (albumId) params.append('ParentId', albumId);
+  if (artistId) params.append('ArtistIds', artistId);
+  if (parentId && !albumId) params.append('ParentId', parentId);
+  if (search) params.append('SearchTerm', search);
+
+  const res = await fetch(`${cleanUrl}/Users/${userId}/Items?${params.toString()}`, {
+    headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+  });
+  if (!res.ok) throw new Error('Şarkılar alınamadı.');
+  const data = await res.json();
+  return (data.Items || []).map(item => {
+    const durationSec = item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000000) : 0;
+    const albumImage = item.AlbumId ? `${cleanUrl}/Items/${item.AlbumId}/Images/Primary?fillWidth=400&quality=90` : null;
+    const primaryImage = item.ImageTags?.Primary ? `${cleanUrl}/Items/${item.Id}/Images/Primary?fillWidth=400&quality=90` : null;
+    return {
+      id: item.Id,
+      title: item.Name,
+      artist: item.Artists?.join(', ') || item.AlbumArtist || 'Bilinmeyen Sanatçı',
+      artistId: item.ArtistItems?.[0]?.Id || '',
+      album: item.Album || 'Bilinmeyen Albüm',
+      albumId: item.AlbumId || '',
+      duration: durationSec,
+      trackNumber: item.IndexNumber || 1,
+      discNumber: item.ParentIndexNumber || 1,
+      streamUrl: `${cleanUrl}/Audio/${item.Id}/stream?static=true&api_key=${token}`,
+      imageUrl: primaryImage || albumImage,
+      isFavorite: item.UserData?.IsFavorite || false,
+    };
+  });
+}
+
+export async function getPlaylists(serverUrl, token, userId) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const params = new URLSearchParams({
+    IncludeItemTypes: 'Playlist',
+    Recursive: 'true',
+    SortBy: 'SortName',
+    EnableImages: 'true',
+  });
+  const res = await fetch(`${cleanUrl}/Users/${userId}/Items?${params.toString()}`, {
+    headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+  });
+  if (!res.ok) throw new Error('Çalma listeleri alınamadı.');
+  const data = await res.json();
+  return (data.Items || []).map(item => ({
+    id: item.Id,
+    name: item.Name,
+    description: item.Overview || '',
+    trackCount: item.ChildCount || 0,
+    imageUrl: item.ImageTags?.Primary ? `${cleanUrl}/Items/${item.Id}/Images/Primary?fillWidth=400&quality=90` : null,
+    ambientColor: 'rgba(29, 185, 84, 0.25)',
+  }));
+}
+
+export async function toggleFavorite(serverUrl, token, userId, itemId, isFavorite) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  const method = isFavorite ? 'POST' : 'DELETE';
+  const res = await fetch(`${cleanUrl}/Users/${userId}/FavoriteItems/${itemId}`, {
+    method,
+    headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+  });
+  return res.ok;
+}
+
+export async function getTrackLyrics(serverUrl, token, itemId) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    const res = await fetch(`${cleanUrl}/Audio/${itemId}/Lyrics`, {
+      headers: { 'X-Emby-Authorization': getAuthHeader(token) },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.Lyrics || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reportPlaybackStart(serverUrl, token, itemId) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    await fetch(`${cleanUrl}/Sessions/Playing`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Emby-Authorization': getAuthHeader(token),
+      },
+      body: JSON.stringify({
+        ItemId: itemId,
+        PlayMethod: 'DirectStream',
+        CanSeek: true,
+      }),
+    });
+  } catch {}
+}
+
+export async function reportPlaybackProgress(serverUrl, token, itemId, positionSec, isPaused = false) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    await fetch(`${cleanUrl}/Sessions/Playing/Progress`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Emby-Authorization': getAuthHeader(token),
+      },
+      body: JSON.stringify({
+        ItemId: itemId,
+        PositionTicks: Math.round(positionSec * 10000000),
+        IsPaused: isPaused,
+        PlayMethod: 'DirectStream',
+      }),
+    });
+  } catch {}
+}
+
+export async function reportPlaybackStopped(serverUrl, token, itemId, positionSec) {
+  const cleanUrl = normalizeServerUrl(serverUrl);
+  try {
+    await fetch(`${cleanUrl}/Sessions/Playing/Stopped`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Emby-Authorization': getAuthHeader(token),
+      },
+      body: JSON.stringify({
+        ItemId: itemId,
+        PositionTicks: Math.round(positionSec * 10000000),
+      }),
+    });
+  } catch {}
+}
