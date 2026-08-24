@@ -27,10 +27,17 @@ export function getRecommendations(libraryData, favorites = [], playHistory = []
   const currentAlbumId = currentTrack?.albumId || null;
   const currentGenres = new Set((currentTrack?.genres || []).map(g => g.toLocaleLowerCase('tr-TR')));
 
+  // Deterministic jitter based on track id hash - stable across renders
+  function hashJitter(id) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+    return (h % 1000) / 1000 * 1.2; // 0-1.2
+  }
+
   const scored = tracks
     .filter(t => t.id !== currentTrack?.id && t.duration > 30) // exclude currently playing and very short
     .map(t => {
-      let score = Math.random() * 1.8; // diversity jitter
+      let score = hashJitter(t.id); // deterministic diversity jitter
       const tGenres = (t.genres || []).map(g => g.toLocaleLowerCase('tr-TR'));
 
       if (currentArtistId && t.artistId === currentArtistId) score += 5;

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Play, Server, Music, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Play, Server, Music, RefreshCw, FolderOpen, HardDrive } from 'lucide-react';
 import AlbumCard from '../components/AlbumCard';
 import ArtistCard from '../components/ArtistCard';
 import TrackTable from '../components/TrackTable';
@@ -25,7 +25,47 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
   const artists = libraryData.artists || [];
   const tracks = libraryData.tracks || [];
   const playlists = libraryData.playlists || [];
-  const recommendations = isConnected && tracks.length > 5 ? getRecommendations(libraryData, favorites, Storage.getPlayHistory(), currentTrack, 6) : [];
+
+  // Local folder fallback when Jellyfin not connected
+  const [localTracks, setLocalTracks] = useState([]);
+  const [localFolder, setLocalFolder] = useState('');
+  const [isScanningLocal, setIsScanningLocal] = useState(false);
+  useEffect(() => {
+    if (!isConnected && window.electronAPI?.getLocalFolder) {
+      window.electronAPI.getLocalFolder().then(f => { if (f) setLocalFolder(f); });
+    }
+  }, [isConnected]);
+  useEffect(() => {
+    if (!isConnected && localFolder && window.electronAPI?.scanLocalFolder && localTracks.length === 0) {
+      setIsScanningLocal(true);
+      window.electronAPI.scanLocalFolder(localFolder).then(res => {
+        if (Array.isArray(res)) setLocalTracks(res);
+      }).finally(() => setIsScanningLocal(false));
+    }
+  }, [localFolder, isConnected]);
+
+  const handleSelectLocalFolder = async () => {
+    if (!window.electronAPI?.selectLocalFolder) return;
+    const folder = await window.electronAPI.selectLocalFolder();
+    if (folder) {
+      setLocalFolder(folder);
+      setIsScanningLocal(true);
+      const res = await window.electronAPI.scanLocalFolder(folder);
+      setLocalTracks(Array.isArray(res) ? res : []);
+      setIsScanningLocal(false);
+    }
+  };
+
+  const displayTracks = isConnected ? tracks : localTracks;
+  const displayAlbums = isConnected ? albums : [];
+  const displayArtists = isConnected ? artists : [];
+
+  const recommendations = useMemo(() => {
+    const srcTracks = isConnected ? tracks : localTracks;
+    const srcData = isConnected ? libraryData : { tracks: localTracks, albums: [], artists: [], playlists: [] };
+    if (srcTracks.length <= 5) return [];
+    return getRecommendations(srcData, favorites, Storage.getPlayHistory(), currentTrack, 6);
+  }, [isConnected, tracks, localTracks, libraryData, favorites, currentTrack?.id]);
 
   const quickPicks = [
     ...(playlists.slice(0, 3).map(p => ({ ...p, type: 'playlist' }))),
@@ -51,34 +91,67 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
   };
 
   if (!isConnected) {
+    // If local tracks available, show local library instead of only connect prompt
+    if (localTracks.length > 0 || localFolder) {
+      return (
+        <div className="view-content">
+          <div style={{ background:'rgba(30,215,96,0.08)', border:'1px solid rgba(30,215,96,0.2)', borderRadius:'12px', padding:'16px', display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'16px' }}>
+            <div style={{ display:'flex', alignItems:'center', gap:'12px' }}>
+              <HardDrive size={20} color="#1ed760" />
+              <div>
+                <div style={{ fontWeight:700, fontSize:'13px' }}>Yerel Klasör: {localFolder || 'Seçilmedi'}</div>
+                <div style={{ fontSize:'11px', color:'#a7a7a7' }}>{localTracks.length} parça bulundu • Jellyfin olmadan çalınabilir</div>
+              </div>
+            </div>
+            <button className="tag-btn active" onClick={handleSelectLocalFolder} style={{ display:'flex', alignItems:'center', gap:'6px' }}><FolderOpen size={14} /> Klasör Değiştir</button>
+          </div>
+          <h1 className="hero-greeting">Yerel Kütüphane</h1>
+          {isScanningLocal ? (
+            <div style={{ color:'#888', padding:'20px', display:'flex', alignItems:'center', gap:'8px' }}><RefreshCw size={16} className="spin" /> Klasör taranıyor...</div>
+          ) : localTracks.length > 0 ? (
+            <>
+              <div style={{ display:'flex', gap:'8px', marginBottom:'12px' }}>
+                <button className="btn-primary" style={{ width:'auto', padding:'10px 20px' }} onClick={() => playTrack(localTracks[0], localTracks, 0)}><Play size={16} fill="#000" style={{ marginRight:'6px' }} /> Tümünü Çal</button>
+              </div>
+              <TrackTable tracks={localTracks.slice(0, 50)} showCover={false} onSelectArtist={() => {}} onSelectAlbum={() => {}} />
+              {recommendations.length > 0 && (
+                <div style={{ marginTop:'24px' }}>
+                  <h2 className="section-title">✨ Önerilenler</h2>
+                  <div className="cards-grid">
+                    {recommendations.map(t => (
+                      <div key={`rec-${t.id}`} className="media-card" onClick={() => playTrack(t, recommendations, recommendations.indexOf(t))}>
+                        <div className="card-title">{t.title}</div>
+                        <div className="card-subtitle">{t.artist} • {t.reason}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ color:'#888', padding:'20px' }}>Bu klasörde müzik bulunamadı (.mp3, .flac, .wav, .ogg, .m4a)</div>
+          )}
+          <div style={{ marginTop:'24px', textAlign:'center' }}>
+            <button className="btn-secondary" style={{ width:'auto', padding:'10px 20px' }} onClick={() => setIsLoginModalOpen(true)}>Jellyfin’e Bağlan</button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="view-content" style={{ alignItems: 'center', justifyContent: 'center', minHeight: '60vh', textAlign: 'center' }}>
-        <div
-          style={{
-            width: '80px',
-            height: '80px',
-            borderRadius: '50%',
-            background: 'rgba(30, 215, 96, 0.12)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#1ed760',
-            marginBottom: '20px',
-          }}
-        >
+        <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: 'rgba(30, 215, 96, 0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#1ed760', marginBottom: '20px' }}>
           <Server size={40} />
         </div>
         <h1 style={{ fontSize: '32px', fontWeight: 800, marginBottom: '12px' }}>Jellyfin Sunucunuza Bağlanın</h1>
-        <p style={{ color: '#a7a7a7', fontSize: '15px', maxWidth: '480px', lineHeight: '1.5', marginBottom: '24px' }}>
+        <p style={{ color: '#a7a7a7', fontSize: '15px', maxWidth: '480px', lineHeight: '1.5', marginBottom: '12px' }}>
           Evinizdeki Jellyfin sunucusunda bulunan müzik kütüphanenizi Spotify arayüzüyle dinlemek için sunucu bilgilerinizi girin.
         </p>
-        <button
-          className="btn-primary"
-          style={{ width: 'auto', padding: '14px 32px', fontSize: '15px' }}
-          onClick={() => setIsLoginModalOpen(true)}
-        >
-          Sunucuya Bağlan
-        </button>
+        <p style={{ color: '#666', fontSize: '12px', marginBottom: '20px' }}>veya Jellyfin olmadan yerel klasörünüzden müzik dinleyin</p>
+        <div style={{ display:'flex', gap:'12px', justifyContent:'center' }}>
+          <button className="btn-primary" style={{ width: 'auto', padding: '14px 32px', fontSize: '15px' }} onClick={() => setIsLoginModalOpen(true)}>Sunucuya Bağlan</button>
+          <button className="btn-secondary" style={{ width:'auto', padding:'14px 24px', fontSize:'14px', display:'flex', alignItems:'center', gap:'8px' }} onClick={handleSelectLocalFolder}><FolderOpen size={18} /> Yerel Klasör Seç</button>
+        </div>
+        {isScanningLocal && <div style={{ marginTop:'12px', color:'#1ed760', fontSize:'12px', display:'flex', alignItems:'center', justifyContent:'center', gap:'6px' }}><RefreshCw size={14} className="spin" /> Taranıyor...</div>}
       </div>
     );
   }

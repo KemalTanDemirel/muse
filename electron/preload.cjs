@@ -40,6 +40,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('mini-player-toggled', handler);
   },
 
+  // Local folder (no Jellyfin)
+  selectLocalFolder: () => ipcRenderer.invoke('local-select-folder'),
+  setLocalFolder: (p) => ipcRenderer.invoke('local-set-folder', p),
+  getLocalFolder: () => ipcRenderer.invoke('local-get-folder'),
+  scanLocalFolder: (p) => ipcRenderer.invoke('local-scan', p),
+
   // Auto-updater
   checkForUpdate: () => ipcRenderer.invoke('update-check'),
   installUpdate: () => ipcRenderer.send('update-install'),

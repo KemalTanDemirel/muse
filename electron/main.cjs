@@ -279,13 +279,42 @@ function setupAutoUpdater() {
   });
 }
 
+function getMimeForFile(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const map = {
+    '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+    '.opus': 'audio/opus', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wma': 'audio/x-ms-wma',
+    '.audio': 'audio/mpeg', '.mp4': 'audio/mp4'
+  };
+  return map[ext] || 'audio/mpeg';
+}
+
+function findOfflineFile(trackId) {
+  const dir = getOfflineDir();
+  // Check stored metadata first for exact path
+  const meta = readOfflineMetadata();
+  if (meta[trackId]?.localPath && fs.existsSync(meta[trackId].localPath)) return meta[trackId].localPath;
+  // Fallback: look for any file starting with trackId
+  try {
+    const files = fs.readdirSync(dir);
+    const match = files.find(f => f.startsWith(trackId + '.'));
+    if (match) return path.join(dir, match);
+  } catch {}
+  const legacy = path.join(dir, `${trackId}.audio`);
+  if (fs.existsSync(legacy)) return legacy;
+  return null;
+}
+
 app.whenReady().then(() => {
   protocol.handle('offline-audio', (request) => {
     const rawId = request.url.replace('offline-audio://', '').split('?')[0];
     if (!isValidTrackId(rawId)) {
       return new Response('Invalid track id', { status: 400 });
     }
-    const filePath = path.join(getOfflineDir(), `${rawId}.audio`);
+    const filePath = findOfflineFile(rawId);
+    if (!filePath) {
+      return new Response('Not found', { status: 404 });
+    }
     // Prevent path traversal
     if (!filePath.startsWith(getOfflineDir())) {
       return new Response('Forbidden', { status: 403 });
@@ -293,7 +322,26 @@ app.whenReady().then(() => {
     if (!fs.existsSync(filePath)) {
       return new Response('Not found', { status: 404 });
     }
-    return net.fetch(`file://${filePath}`);
+    try {
+      const data = fs.readFileSync(filePath);
+      const mime = getMimeForFile(filePath);
+      return new Response(data, { headers: { 'Content-Type': mime, 'Content-Length': String(data.length), 'Accept-Ranges': 'bytes' } });
+    } catch (e) {
+      return new Response('Read error', { status: 500 });
+    }
+  });
+  protocol.handle('local-audio', (request) => {
+    const filePath = decodeURIComponent(request.url.replace('local-audio://', '').split('?')[0]);
+    if (!filePath || !fs.existsSync(filePath)) {
+      return new Response('Not found', { status: 404 });
+    }
+    try {
+      const data = fs.readFileSync(filePath);
+      const mime = getMimeForFile(filePath);
+      return new Response(data, { headers: { 'Content-Type': mime, 'Content-Length': String(data.length), 'Accept-Ranges': 'bytes' } });
+    } catch (e) {
+      return new Response('Read error', { status: 500 });
+    }
   });
 
   createWindow();
@@ -361,7 +409,6 @@ ipcMain.handle('track-download', async (_event, track) => {
     if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Unsupported protocol');
 
     const offlineDir = getOfflineDir();
-    const filePath = path.join(offlineDir, `${track.id}.audio`);
 
     // Use Electron's net module for proper auth, redirect, and CORS handling
     const response = await net.fetch(track.streamUrl);
@@ -377,6 +424,24 @@ ipcMain.handle('track-download', async (_event, track) => {
       throw new Error('Downloaded file is too small, likely an error response');
     }
 
+    // Determine extension from content-type
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const extMap = {
+      'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/flac': '.flac', 'audio/x-flac': '.flac',
+      'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/ogg': '.ogg', 'audio/opus': '.opus',
+      'audio/aac': '.aac', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a'
+    };
+    let ext = '.mp3';
+    for (const [mime, e] of Object.entries(extMap)) {
+      if (contentType.includes(mime)) { ext = e; break; }
+    }
+    // Fallback: try to infer from original track title extension or keep mp3
+    const filePath = path.join(offlineDir, `${track.id}${ext}`);
+    // Clean up legacy .audio file if exists
+    const legacyPath = path.join(offlineDir, `${track.id}.audio`);
+    if (fs.existsSync(legacyPath) && legacyPath !== filePath) {
+      try { fs.unlinkSync(legacyPath); } catch {}
+    }
     // Atomic write: write to temp then rename
     const tmpPath = `${filePath}.tmp`;
     fs.writeFileSync(tmpPath, buffer);
@@ -403,16 +468,25 @@ ipcMain.handle('track-download', async (_event, track) => {
     return { success: true, track: meta[track.id] };
   } catch (err) {
     console.error('Download failed:', err);
-    const filePath = path.join(getOfflineDir(), `${track.id}.audio`);
-    if (fs.existsSync(filePath)) {
-      try { fs.unlinkSync(filePath); } catch (e) {}
-    }
+    // Try to clean any partial files for this id
+    try {
+      const dir = getOfflineDir();
+      const files = fs.readdirSync(dir).filter(f => f.startsWith(track.id + '.'));
+      files.forEach(f => { try { fs.unlinkSync(path.join(dir, f)); } catch {} });
+    } catch {}
     return { success: false, error: err.message };
   }
 });
 
 ipcMain.handle('track-get-offline', () => {
   const meta = readOfflineMetadata();
+  // Migrate legacy entries that still point to .audio but file now has new ext
+  Object.values(meta).forEach(m => {
+    if (m.localPath && !fs.existsSync(m.localPath)) {
+      const found = findOfflineFile(m.id);
+      if (found) m.localPath = found;
+    }
+  });
   return Object.values(meta);
 });
 
@@ -420,18 +494,26 @@ ipcMain.handle('track-delete-offline', (_event, trackId) => {
   try {
     if (!isValidTrackId(trackId)) return { success: false, error: 'Invalid track ID' };
     const meta = readOfflineMetadata();
-    const filePath = path.join(getOfflineDir(), `${trackId}.audio`);
+    const filePath = findOfflineFile(trackId) || path.join(getOfflineDir(), `${trackId}.audio`);
     if (!filePath.startsWith(getOfflineDir())) return { success: false, error: 'Forbidden' };
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
+    // Also clean any other variants
+    try {
+      const dir = getOfflineDir();
+      fs.readdirSync(dir).filter(f => f.startsWith(trackId + '.')).forEach(f => {
+        const p = path.join(dir, f);
+        if (fs.existsSync(p) && p !== filePath) try { fs.unlinkSync(p); } catch {}
+      });
+    } catch {}
     delete meta[trackId];
     saveOfflineMetadata(meta);
     return { success: true };
   } catch (e) {
     return { success: false, error: e.message };
   }
-});
+ });
 
 ipcMain.handle('track-get-offline-url', (_event, trackId) => {
   if (!isValidTrackId(trackId)) return null;
@@ -453,4 +535,79 @@ ipcMain.handle('update-check', async () => {
 });
 ipcMain.on('update-install', () => {
   if (autoUpdater) autoUpdater.quitAndInstall();
+});
+
+// Local folder support (Jellyfin olmadan çalma)
+let localFolderPath = null;
+
+ipcMain.handle('local-select-folder', async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory'],
+    title: 'Müzik Klasörünü Seç',
+  });
+  if (res.canceled || !res.filePaths[0]) return null;
+  localFolderPath = res.filePaths[0];
+  return localFolderPath;
+});
+
+ipcMain.handle('local-set-folder', (_e, folderPath) => {
+  if (folderPath && fs.existsSync(folderPath)) {
+    localFolderPath = folderPath;
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle('local-get-folder', () => localFolderPath);
+
+ipcMain.handle('local-scan', async (_e, folderPath) => {
+  const target = folderPath || localFolderPath;
+  if (!target || !fs.existsSync(target)) return [];
+  const audioExts = new Set(['.mp3', '.flac', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.wma']);
+  const results = [];
+  function walk(dir) {
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const ent of entries) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          // Limit depth to avoid huge scans
+          walk(full);
+        } else if (ent.isFile()) {
+          const ext = path.extname(ent.name).toLowerCase();
+          if (audioExts.has(ext)) {
+            const base = path.basename(ent.name, ext);
+            // Try "Artist - Title" parsing
+            let artist = 'Bilinmeyen Sanatçı';
+            let title = base;
+            if (base.includes(' - ')) {
+              const parts = base.split(' - ');
+              artist = parts[0].trim() || artist;
+              title = parts.slice(1).join(' - ').trim() || title;
+            }
+            const stat = fs.statSync(full);
+            results.push({
+              id: `local-${Buffer.from(full).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)}-${results.length}`,
+              title,
+              artist,
+              artistId: '',
+              album: path.basename(path.dirname(full)) || 'Yerel Albüm',
+              albumId: '',
+              duration: 0,
+              genres: [],
+              streamUrl: `local-audio://${encodeURIComponent(full)}`,
+              fallbackUrl: `local-audio://${encodeURIComponent(full)}`,
+              imageUrl: null,
+              isLocal: true,
+              localPath: full,
+              fileSize: stat.size,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+  walk(target);
+  // Limit to 500
+  return results.slice(0, 500);
 });
