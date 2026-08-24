@@ -24,6 +24,18 @@ export default function App() {
   const { isConnected, serverUrl, token, userId } = useAuth();
   const { ambientColor } = usePlayer();
 
+  const [isMiniPlayer, setIsMiniPlayer] = useState(false);
+  useEffect(() => {
+    if (window.electronAPI?.onMiniPlayerToggled) {
+      return window.electronAPI.onMiniPlayerToggled(val => setIsMiniPlayer(val));
+    }
+  }, []);
+  useEffect(() => {
+    if (window.electronAPI?.isMiniPlayer) {
+      window.electronAPI.isMiniPlayer().then(v => setIsMiniPlayer(v));
+    }
+  }, []);
+
   const [currentView, setCurrentView] = useState('home');
   const [selectedItem, setSelectedItem] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -109,6 +121,21 @@ export default function App() {
   const handleSelectAlbum = (album) => navigateTo('album', { type: 'album', data: album });
   const handleSelectArtist = (artist) => navigateTo('artist', { type: 'artist', data: artist });
   const handleSelectPlaylist = (playlist) => navigateTo('playlist', { type: 'playlist', data: playlist });
+
+  if (isMiniPlayer) {
+    return (
+      <div className="app-container mini-mode">
+        <TitleBar />
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', padding: '12px', gap: '12px', background: '#121212' }}>
+          <PlayerBar isMini={true} onExpand={() => window.electronAPI?.toggleMiniPlayer(false)} />
+          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+            <button className="tag-btn" onClick={() => window.electronAPI?.toggleMiniPlayer(false)}>Genişlet</button>
+            <button className="tag-btn" onClick={() => window.electronAPI?.quitApp()}>Çıkış</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-container">

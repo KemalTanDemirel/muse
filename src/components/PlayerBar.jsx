@@ -15,7 +15,9 @@ import {
   ListMusic,
   Download,
   Check,
-  Loader2
+  Loader2,
+  PictureInPicture2,
+  Maximize2
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 
@@ -26,7 +28,7 @@ function formatTime(seconds) {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
-export default function PlayerBar() {
+export default function PlayerBar({ isMini = false, onExpand }) {
   const {
     currentTrack,
     isPlaying,
@@ -241,6 +243,16 @@ export default function PlayerBar() {
             />
           </div>
         </div>
+
+        {!isMini ? (
+          <button className="ctrl-btn" onClick={() => window.electronAPI?.toggleMiniPlayer(true)} title="Mini Player">
+            <PictureInPicture2 size={18} />
+          </button>
+        ) : (
+          <button className="ctrl-btn" onClick={onExpand} title="Genişlet">
+            <Maximize2 size={18} />
+          </button>
+        )}
       </div>
     </footer>
   );

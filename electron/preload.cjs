@@ -29,6 +29,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteOfflineTrack: (trackId) => ipcRenderer.invoke('track-delete-offline', trackId),
   getOfflineAudioUrl: (trackId) => ipcRenderer.invoke('track-get-offline-url', trackId),
 
+  // Mini player & Tray
+  toggleMiniPlayer: (enable) => ipcRenderer.invoke('mini-player-toggle', enable),
+  isMiniPlayer: () => ipcRenderer.invoke('mini-player-is'),
+  showWindow: () => ipcRenderer.invoke('tray-show'),
+  quitApp: () => ipcRenderer.send('window-quit'),
+  onMiniPlayerToggled: (callback) => {
+    const handler = (_event, val) => callback(val);
+    ipcRenderer.on('mini-player-toggled', handler);
+    return () => ipcRenderer.removeListener('mini-player-toggled', handler);
+  },
+
   // Auto-updater
   checkForUpdate: () => ipcRenderer.invoke('update-check'),
   installUpdate: () => ipcRenderer.send('update-install'),

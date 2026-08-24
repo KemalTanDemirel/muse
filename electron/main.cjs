@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, protocol, net, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, protocol, net, dialog, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 // http/https removed - using Electron net.fetch for downloads
@@ -19,6 +19,10 @@ try {
 
 let mainWindow = null;
 let discordClient = null;
+let tray = null;
+let isQuitting = false;
+let isMiniPlayer = false;
+let prevBounds = null;
 // Use env var if provided, otherwise placeholder (RPC will be skipped gracefully)
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1215438888888888888';
 const isPlaceholderDiscordId = DISCORD_CLIENT_ID === '1215438888888888888';
@@ -108,14 +112,90 @@ function isValidTrackId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9-_]{4,64}$/.test(id);
 }
 
+function createTray() {
+  if (tray) return;
+  try {
+    const iconPath = path.join(__dirname, '../dist/index.html');
+    // Use empty nativeImage as placeholder (no icon file required)
+    const icon = nativeImage.createEmpty();
+    tray = new Tray(icon);
+    const contextMenu = Menu.buildFromTemplate([
+      { label: 'Muse - Göster', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+      { type: 'separator' },
+      { label: 'Oynat/Duraklat', click: () => mainWindow?.webContents.send('media-key-pressed', 'play-pause') },
+      { label: 'Sonraki', click: () => mainWindow?.webContents.send('media-key-pressed', 'next') },
+      { label: 'Önceki', click: () => mainWindow?.webContents.send('media-key-pressed', 'prev') },
+      { type: 'separator' },
+      { label: 'Mini Player', type: 'checkbox', checked: isMiniPlayer, click: (item) => toggleMiniPlayer(item.checked) },
+      { type: 'separator' },
+      { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+    ]);
+    tray.setToolTip('Muse - Jellyfin Player');
+    tray.setContextMenu(contextMenu);
+    tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus(); });
+    tray.on('click', () => { if (mainWindow?.isVisible()) mainWindow?.hide(); else { mainWindow?.show(); mainWindow?.focus(); } });
+  } catch (e) {
+    console.log('Tray creation failed:', e.message);
+  }
+}
+
+function toggleMiniPlayer(enable) {
+  if (!mainWindow) return;
+  isMiniPlayer = enable;
+  if (enable) {
+    prevBounds = mainWindow.getBounds();
+    mainWindow.setMinimumSize(360, 180);
+    mainWindow.setSize(380, 200, true);
+    mainWindow.setAlwaysOnTop(true, 'floating');
+    mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnAllWorkspaces: true });
+    // Update tray menu checkbox
+    if (tray) {
+      const menu = Menu.buildFromTemplate([
+        { label: 'Muse - Göster', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+        { type: 'separator' },
+        { label: 'Oynat/Duraklat', click: () => mainWindow?.webContents.send('media-key-pressed', 'play-pause') },
+        { label: 'Sonraki', click: () => mainWindow?.webContents.send('media-key-pressed', 'next') },
+        { label: 'Önceki', click: () => mainWindow?.webContents.send('media-key-pressed', 'prev') },
+        { type: 'separator' },
+        { label: 'Mini Player', type: 'checkbox', checked: true, click: (item) => toggleMiniPlayer(item.checked) },
+        { type: 'separator' },
+        { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+      ]);
+      tray.setContextMenu(menu);
+    }
+  } else {
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setVisibleOnAllWorkspaces(false);
+    mainWindow.setMinimumSize(900, 600);
+    if (prevBounds) mainWindow.setBounds(prevBounds, true);
+    else mainWindow.setSize(1280, 820, true);
+    if (tray) {
+      const menu = Menu.buildFromTemplate([
+        { label: 'Muse - Göster', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+        { type: 'separator' },
+        { label: 'Oynat/Duraklat', click: () => mainWindow?.webContents.send('media-key-pressed', 'play-pause') },
+        { label: 'Sonraki', click: () => mainWindow?.webContents.send('media-key-pressed', 'next') },
+        { label: 'Önceki', click: () => mainWindow?.webContents.send('media-key-pressed', 'prev') },
+        { type: 'separator' },
+        { label: 'Mini Player', type: 'checkbox', checked: false, click: (item) => toggleMiniPlayer(item.checked) },
+        { type: 'separator' },
+        { label: 'Çıkış', click: () => { isQuitting = true; app.quit(); } },
+      ]);
+      tray.setContextMenu(menu);
+    }
+  }
+  mainWindow.webContents.send('mini-player-toggled', isMiniPlayer);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
-    minWidth: 900,
-    minHeight: 600,
+    minWidth: isMiniPlayer ? 360 : 900,
+    minHeight: isMiniPlayer ? 180 : 600,
     frame: false,
     backgroundColor: '#121212',
+    alwaysOnTop: isMiniPlayer,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -140,6 +220,13 @@ function createWindow() {
   });
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('window-maximize-changed', false);
+  });
+  mainWindow.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      mainWindow.hide();
+      return false;
+    }
   });
 
   // Global Media Shortcuts
@@ -210,23 +297,28 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  createTray();
   setupDiscordRPC();
   setupAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    else mainWindow?.show();
   });
 });
 
+app.on('before-quit', () => { isQuitting = true; });
+
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (tray) try { tray.destroy(); } catch {}
   if (discordClient) {
     try { discordClient.destroy(); } catch (e) {}
   }
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && isQuitting) app.quit();
 });
 
 // IPC Handlers
@@ -238,8 +330,19 @@ ipcMain.on('window-maximize', () => {
     mainWindow?.maximize();
   }
 });
-ipcMain.on('window-close', () => mainWindow?.close());
+ipcMain.on('window-close', () => {
+  if (isMiniPlayer) toggleMiniPlayer(false);
+  mainWindow?.hide();
+});
+ipcMain.on('window-quit', () => { isQuitting = true; app.quit(); });
 ipcMain.handle('window-is-maximized', () => mainWindow?.isMaximized() || false);
+ipcMain.handle('mini-player-toggle', (_e, enable) => {
+  const next = typeof enable === 'boolean' ? enable : !isMiniPlayer;
+  toggleMiniPlayer(next);
+  return next;
+});
+ipcMain.handle('mini-player-is', () => isMiniPlayer);
+ipcMain.handle('tray-show', () => { mainWindow?.show(); mainWindow?.focus(); });
 
 ipcMain.on('discord-rpc-set', (_event, activity) => updateDiscordActivity(activity));
 ipcMain.on('discord-rpc-clear', () => {
