@@ -62,24 +62,69 @@ export default function PlayerBar({ isMini = false, onExpand }) {
   const [seekValue, setSeekValue] = useState(0);
   const progressBarRef = useRef(null);
   const volumeBarRef = useRef(null);
+  const isDraggingVolume = useRef(false);
 
   const isFavorite = currentTrack && favorites.includes(currentTrack.id);
   const isDownloaded = currentTrack && offlineTracks.some(t => t.id === currentTrack.id);
   const isDownloading = currentTrack && downloadingIds.has(currentTrack.id);
 
+  const getPercentFromEvent = (e, ref) => {
+    if (!ref.current) return 0;
+    const rect = ref.current.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  };
+
   const handleScrub = (e) => {
-    if (!progressBarRef.current || !duration) return;
-    const rect = progressBarRef.current.getBoundingClientRect();
-    const percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const targetTime = percent * duration;
-    seek(targetTime);
+    if (!duration) return;
+    const percent = getPercentFromEvent(e, progressBarRef);
+    seek(percent * duration);
+  };
+
+  const handleProgressMouseDown = (e) => {
+    if (!duration) return;
+    e.preventDefault();
+    const percent = getPercentFromEvent(e, progressBarRef);
+    setIsSeeking(true);
+    setSeekValue(percent * duration);
+    const onMove = (ev) => {
+      const p = getPercentFromEvent(ev, progressBarRef);
+      setSeekValue(p * duration);
+    };
+    const onUp = (ev) => {
+      const p = getPercentFromEvent(ev, progressBarRef);
+      const t = p * duration;
+      seek(t);
+      setIsSeeking(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const handleVolumeChange = (e) => {
-    if (!volumeBarRef.current) return;
-    const rect = volumeBarRef.current.getBoundingClientRect();
-    const percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const percent = getPercentFromEvent(e, volumeBarRef);
     changeVolume(percent);
+  };
+
+  const handleVolumeMouseDown = (e) => {
+    e.preventDefault();
+    isDraggingVolume.current = true;
+    const onMove = (ev) => {
+      const p = getPercentFromEvent(ev, volumeBarRef);
+      changeVolume(p);
+    };
+    const onUp = (ev) => {
+      const p = getPercentFromEvent(ev, volumeBarRef);
+      changeVolume(p);
+      isDraggingVolume.current = false;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    // Immediate update on mousedown position
+    handleVolumeChange(e);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const progressPercent = duration ? ((isSeeking ? seekValue : currentTime) / duration) * 100 : 0;
@@ -160,6 +205,8 @@ export default function PlayerBar({ isMini = false, onExpand }) {
             className="slider-container"
             ref={progressBarRef}
             onClick={handleScrub}
+            onMouseDown={handleProgressMouseDown}
+            title="Sürükleyerek ayarla"
           >
             <div className="slider-track">
               <div
@@ -169,7 +216,7 @@ export default function PlayerBar({ isMini = false, onExpand }) {
             </div>
             <div
               className="slider-thumb"
-              style={{ left: `${progressPercent}%` }}
+              style={{ left: `${progressPercent}%`, opacity: isSeeking ? 1 : undefined }}
             />
           </div>
 
@@ -230,6 +277,8 @@ export default function PlayerBar({ isMini = false, onExpand }) {
             className="slider-container"
             ref={volumeBarRef}
             onClick={handleVolumeChange}
+            onMouseDown={handleVolumeMouseDown}
+            title="Sürükleyerek ses ayarla"
           >
             <div className="slider-track">
               <div
