@@ -187,6 +187,9 @@ export async function getTracks(serverUrl, token, userId, albumId = '', artistId
     const durationSec = item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000000) : 0;
     const albumImage = item.AlbumId ? `${cleanUrl}/Items/${item.AlbumId}/Images/Primary?fillWidth=400&quality=90` : null;
     const primaryImage = item.ImageTags?.Primary ? `${cleanUrl}/Items/${item.Id}/Images/Primary?fillWidth=400&quality=90` : null;
+    // Provide both stream and fallback download URL - Player will try fallback if stream fails
+    const streamUrl = `${cleanUrl}/Audio/${item.Id}/stream?static=true&api_key=${token}`;
+    const fallbackUrl = `${cleanUrl}/Items/${item.Id}/Download?api_key=${token}`;
     return {
       id: item.Id,
       title: item.Name,
@@ -197,7 +200,8 @@ export async function getTracks(serverUrl, token, userId, albumId = '', artistId
       duration: durationSec,
       trackNumber: item.IndexNumber || 1,
       discNumber: item.ParentIndexNumber || 1,
-      streamUrl: `${cleanUrl}/Audio/${item.Id}/stream?static=true&api_key=${token}`,
+      streamUrl,
+      fallbackUrl,
       imageUrl: primaryImage || albumImage,
       isFavorite: item.UserData?.IsFavorite || false,
     };
@@ -243,8 +247,13 @@ export async function getTrackLyrics(serverUrl, token, itemId) {
     const res = await fetchWithTimeout(`${cleanUrl}/Audio/${itemId}/Lyrics`, {
       headers: { 'X-Emby-Authorization': getAuthHeader(token) },
     }, 6000);
-    if (!res.ok) return null;
-    const data = await res.json();
+    if (!res.ok) {
+      // 404 = no lyrics, not an error - suppress console noise
+      if (res.status === 404) return null;
+      return null;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data) return null;
     // Jellyfin returns { Lyrics: [{Start, Text}] } or plain LRC string
     if (Array.isArray(data?.Lyrics)) return data.Lyrics;
     if (typeof data?.Lyrics === 'string') return data.Lyrics;

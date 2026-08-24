@@ -114,9 +114,23 @@ export function PlayerProvider({ children }) {
     }
 
     const audio = audioRef.current;
+    // Store current source for fallback handling on error
+    audio.dataset.fallbackUrl = track.fallbackUrl || '';
+    audio.dataset.streamUrl = track.streamUrl || '';
+    audio.dataset.triedFallback = '0';
     audio.src = streamSource;
     audio.load();
-    audio.play().catch(e => console.log('Playback start:', e.message));
+    audio.play().catch(e => {
+      console.log('Playback start failed:', e.message, 'src:', streamSource);
+      // If initial play fails and we have fallback, try it
+      if (track.fallbackUrl && streamSource !== track.fallbackUrl && audio.dataset.triedFallback === '0') {
+        console.log('Retrying with fallback URL:', track.fallbackUrl);
+        audio.dataset.triedFallback = '1';
+        audio.src = track.fallbackUrl;
+        audio.load();
+        audio.play().catch(err2 => console.log('Fallback playback failed:', err2.message));
+      }
+    });
 
     // Lyrics handling - support both string LRC and array
     if (Array.isArray(track.lyrics) && track.lyrics.length > 0) {
@@ -250,14 +264,23 @@ export function PlayerProvider({ children }) {
 
     const onError = () => {
       const err = audio.error;
-      console.error('Audio playback error:', err, 'track:', currentTrackRef.current);
+      const track = currentTrackRef.current;
+      console.error('Audio playback error:', err, 'track:', track, 'src:', audio.currentSrc || audio.src, 'code:', err?.code, 'msg:', err?.message);
       setIsPlaying(false);
       isPlayingRef.current = false;
-      // Don't auto-skip silently - let user see error. Only auto-skip if explicitly enabled
-      // Previously: if (repeatMode !== 'one' && queueRef.current.length > 1) setTimeout(() => nextTrack(), 800);
-      // Show brief feedback in console; UI will stay on failed track so user can retry or manually skip
+      // Try fallback URL once before giving up (common when /Audio/stream fails but /Items/Download works)
+      const fallback = audio.dataset.fallbackUrl;
+      const tried = audio.dataset.triedFallback === '1';
+      if (fallback && !tried && audio.currentSrc !== fallback) {
+        console.log('Audio error - retrying with fallback:', fallback);
+        audio.dataset.triedFallback = '1';
+        audio.src = fallback;
+        audio.load();
+        audio.play().catch(e => console.log('Fallback retry failed:', e.message));
+        return;
+      }
       if (err?.code === 4) {
-        console.warn(`Kaynak bulunamadı veya Jellyfin token süresi dolmuş olabilir: ${currentTrackRef.current?.title}`);
+        console.warn(`MEDIA_ERR_SRC_NOT_SUPPORTED - Kaynak bulunamadı veya format desteklenmiyor: ${track?.title} (${track?.id}) - Jellyfin'de dosya yolu ve izinleri kontrol edin. Stream: ${track?.streamUrl}`);
       }
     };
 
