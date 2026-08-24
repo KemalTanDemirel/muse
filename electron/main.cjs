@@ -112,12 +112,21 @@ function isValidTrackId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9-_]{4,64}$/.test(id);
 }
 
+function getIconPath() {
+  const candidates = [
+    path.join(__dirname, '../icon_v2.ico'),
+    path.join(__dirname, '../build/icon.ico'),
+    path.join(__dirname, '../assets/icon.ico'),
+  ];
+  for (const p of candidates) if (fs.existsSync(p)) return p;
+  return null;
+}
+
 function createTray() {
   if (tray) return;
   try {
-    const iconPath = path.join(__dirname, '../dist/index.html');
-    // Use empty nativeImage as placeholder (no icon file required)
-    const icon = nativeImage.createEmpty();
+    const iconPath = getIconPath();
+    const icon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
     tray = new Tray(icon);
     const contextMenu = Menu.buildFromTemplate([
       { label: 'Muse - Göster', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
@@ -188,6 +197,7 @@ function toggleMiniPlayer(enable) {
 }
 
 function createWindow() {
+  const iconPath = getIconPath();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -196,6 +206,7 @@ function createWindow() {
     frame: false,
     backgroundColor: '#121212',
     alwaysOnTop: isMiniPlayer,
+    icon: iconPath || undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,

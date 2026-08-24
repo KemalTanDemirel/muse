@@ -26,23 +26,23 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
   const tracks = libraryData.tracks || [];
   const playlists = libraryData.playlists || [];
 
-  // Local folder fallback when Jellyfin not connected
+  // Local folder - always available, Jellyfin ile birlikte de kullanılabilir
   const [localTracks, setLocalTracks] = useState([]);
   const [localFolder, setLocalFolder] = useState('');
   const [isScanningLocal, setIsScanningLocal] = useState(false);
   useEffect(() => {
-    if (!isConnected && window.electronAPI?.getLocalFolder) {
+    if (window.electronAPI?.getLocalFolder) {
       window.electronAPI.getLocalFolder().then(f => { if (f) setLocalFolder(f); });
     }
-  }, [isConnected]);
+  }, []);
   useEffect(() => {
-    if (!isConnected && localFolder && window.electronAPI?.scanLocalFolder && localTracks.length === 0) {
+    if (localFolder && window.electronAPI?.scanLocalFolder) {
       setIsScanningLocal(true);
       window.electronAPI.scanLocalFolder(localFolder).then(res => {
         if (Array.isArray(res)) setLocalTracks(res);
       }).finally(() => setIsScanningLocal(false));
     }
-  }, [localFolder, isConnected]);
+  }, [localFolder]);
 
   const handleSelectLocalFolder = async () => {
     if (!window.electronAPI?.selectLocalFolder) return;
@@ -199,6 +199,29 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
           </div>
         )}
       </div>
+
+      {window.electronAPI?.selectLocalFolder && (
+        <div style={{ background: localTracks.length > 0 ? 'rgba(30,215,96,0.08)' : 'rgba(255,255,255,0.04)', border: `1px solid ${localTracks.length > 0 ? 'rgba(30,215,96,0.2)' : 'rgba(255,255,255,0.08)'}`, borderRadius: '12px', padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display:'flex', alignItems:'center', gap:'10px' }}>
+            <HardDrive size={18} color={localTracks.length > 0 ? '#1ed760' : '#a7a7a7'} />
+            <div>
+              <div style={{ fontWeight:700, fontSize:'13px' }}>{localFolder ? `Yerel: ${localFolder.split(/[/\\]/).pop()}` : 'Yerel Müzik Klasörü'}</div>
+              <div style={{ fontSize:'11px', color:'#a7a7a7' }}>{localFolder ? `${localTracks.length} parça • Jellyfin ile birlikte çalınabilir` : 'Jellyfin yanında yerel klasör de ekleyebilirsin'}</div>
+            </div>
+          </div>
+          <button className={`tag-btn ${localFolder ? '' : 'active'}`} onClick={handleSelectLocalFolder} style={{ display:'flex', alignItems:'center', gap:'6px' }}><FolderOpen size={14} /> {localFolder ? 'Değiştir' : 'Klasör Ekle'}</button>
+        </div>
+      )}
+      {localTracks.length > 0 && (
+        <div>
+          <div className="section-header">
+            <h2 className="section-title">📁 Yerel Klasör</h2>
+            <span style={{ fontSize:'11px', color:'#a7a7a7' }}>{localFolder}</span>
+          </div>
+          <TrackTable tracks={localTracks.slice(0, 8)} showCover={false} onSelectArtist={() => {}} onSelectAlbum={() => {}} />
+          {localTracks.length > 8 && <div style={{ fontSize:'11px', color:'#888', marginTop:'8px' }}>+ {localTracks.length - 8} parça daha - tümü için “Kütüphane” → yerel filtre</div>}
+        </div>
+      )}
 
       {albums.length > 0 && (
         <div>
