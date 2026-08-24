@@ -42,6 +42,12 @@
       "dist/**/*",
       "electron/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "icon_v2.ico",
+        "to": "icon_v2.ico"
+      }
+    ],
     "win": {
       "target": "nsis",
       "icon": "icon_v2.ico"

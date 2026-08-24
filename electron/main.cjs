@@ -113,10 +113,18 @@ function isValidTrackId(id) {
 }
 
 function getIconPath() {
+  // In packaged app, icon is in extraResources -> process.resourcesPath
+  if (app.isPackaged) {
+    const resPath = path.join(process.resourcesPath, 'icon_v2.ico');
+    if (fs.existsSync(resPath)) return resPath;
+    const asarPath = path.join(process.resourcesPath, 'app.asar', 'icon_v2.ico');
+    if (fs.existsSync(asarPath)) return asarPath;
+  }
   const candidates = [
     path.join(__dirname, '../icon_v2.ico'),
     path.join(__dirname, '../build/icon.ico'),
     path.join(__dirname, '../assets/icon.ico'),
+    path.join(process.cwd(), 'icon_v2.ico'),
   ];
   for (const p of candidates) if (fs.existsSync(p)) return p;
   return null;
