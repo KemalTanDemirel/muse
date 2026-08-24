@@ -29,27 +29,43 @@ Kendi ev sunucunuzda (NAS, Raspberry Pi, Home Server veya yerel PC) barındırd�
 - 🎨 **Spotify Deneyimi & Koyu Tasarım Sistemi:**
   - Orijinal Spotify renk paleti, koyu yüzeyler (`#121212`, `#181818`) ve Spotify yeşili (`#1ed760`).
   - **Dinamik Ambient Glow:** Çalan şarkının albüm kapağındaki renklere göre arayüzün üst kısmında hafif ve estetik bir aura ışığı yayar.
-  - Akıcı hover animasyonları, modern tipografi (*Plus Jakarta Sans* & *Inter*) ve pürüzsüz ses/zaman çubukları.
+  - Akıcı hover animasyonları, modern tipografi (*Plus Jakarta Sans* & *Inter*) ve sürüklenebilir ses/zaman çubukları.
 
 - 🏠 **Eksiksiz Jellyfin REST API Entegrasyonu:**
-  - Güvenli token bazlı kimlik doğrulama (`X-Emby-Authorization`). Oturum bilgileri yerel olarak saklanır, her açılışta otomatik bağlanır.
+  - Güvenli token bazlı kimlik doğrulama (`X-Emby-Authorization`). Oturum bilgileri yerel olarak saklanır (base64 obfuscation), her açılışta otomatik bağlanır.
   - Sanatçılar, Albümler, Çalma Listeleri, Şarkılar ve Favoriler kütüphanesini anlık senkronize eder.
-  - **Kayıpsız Direct Stream:** Şarkıları sunucudan orijinal kalitesinde (FLAC / MP3 / Opus) kayıpsız çalar.
-  - **Jellyfin Scrobble & Playback Reporting:** Çalan şarkı, duraklatma ve süre ilerlemesi Jellyfin sunucunuzun paneline "Şu Anda Çalıyor" olarak anlık iletilir.
+  - **Kayıpsız Direct Stream + Fallback:** `Audio/{id}/stream` başarısız olursa `Items/{id}/Download` denenir, orijinal kalitede (FLAC / MP3 / Opus) kayıpsız çalar.
+  - **Jellyfin Scrobble & Playback Reporting:** Çalan şarkı, duraklatma ve süre ilerlemesi Jellyfin paneline "Şu Anda Çalıyor" olarak iletilir.
+
+- 🔍 **Sunucu Tarafı Arama (v1.1):**
+  - Arama artık istemci filtresi değil, Jellyfin `SearchTerm` API ile canlı sorgu (debounce 350ms, 50 limit, Türkçe `toLocaleLowerCase`).
+  - Çevrimdışıyken otomatik yerel filtreye düşer.
+
+- 🖼️ **Mini Player & Sistem Tepsisi (v1.1):**
+  - `380x200` her zaman üstte mini pencere (`PictureInPicture` butonu), `Tray` → Göster, Oynat/Duraklat, Sonraki/Önceki, Mini toggle, Çıkış.
+  - Kapat → tepsiye gizle, çift tık göster. `icon_v2.ico` ile görev çubuğu/tepsi logosu.
+
+- 🔄 **Otomatik Güncelleme (v1.0.1):**
+  - `electron-updater` ile GitHub Releases (`KemalTanDemirel/muse`) kontrolü (açılış 3sn + 6 saat), yeni sürümde dialog + `quitAndInstall`.
 
 - 🎮 **Discord Rich Presence (RPC):**
-  - Discord üzerinde ne dinlediğinizi gösterir: Şarkı adı, sanatçı, albüm adı, albüm görseli ve anlık süre sayacı.
+  - Discord üzerinde ne dinlediğinizi gösterir: Şarkı adı, sanatçı, albüm adı, albüm görseli ve anlık süre sayacı (placeholder ID ise otomatik devre dışı).
 
-- 💾 **Çevrimdışı İndirme (Offline Caching):**
-  - İstediğiniz şarkıyı tek tıkla bilgisayarınızın yerel diskine (`offline_music/`) kaydeder.
-  - Sunucunuz kapalıyken veya internet bağlantınız yokken **İndirilenler** sayfasından çevrimdışı müzik dinleyebilirsiniz.
+- 💾 **Çevrimdışı İndirme & Yerel Klasör (v1.3/v1.4):**
+  - Tek tıkla `userData/offline_music`’a indirme, doğru MIME (`audio/mpeg` vs) ile `offline-audio://` protokolünden çalma.
+  - **Jellyfin bağlıyken de** `Ana Sayfa`’dan **Yerel Klasör Ekle** ile `local-audio://` protokolünden (`mp3/flac/wav/ogg/opus/m4a`) 500 parçaya kadar doğrudan çalma (Jellyfin’siz `Yerel Kütüphane` modu da var).
 
 - 🎤 **Senkronize Akan Şarkı Sözleri (Lyrics):**
-  - Jellyfin üzerindeki LRC sözlerini otomatik çeker.
-  - Müzikle senkronize olarak kayan, aktif satırı parlayan ve tıklanarak şarkıda o saniyeye atlanabilen şarkı sözü arayüzü.
+  - Jellyfin LRC otomatik, yoksa sessiz 404 (spam yok). Aktif satır parlar, tıklayıp seek yapılır. LRC parser 2/3 haneli ms ve binary search ile doğru senkron.
 
-- ⌨️ **Klavye Medya Tuşları & Bildirimler:**
-  - Klavyenizdeki `Play/Pause`, `Sonraki Şarkı` ve `Önceki Şarkı` tuşları uygulama simge durumundayken veya arka plandayken bile çalışır.
+- ⌨️ **Klavye Medya Tuşları:**
+  - `MediaPlayPause/Next/Prev/Stop` global, arka planda bile çalışır. Sürüklenebilir `PlayerBar` progress/volume (ince ayar).
+
+- ✨ **Akıllı Öneriler (v1.2):**
+  - `recommendation.js` → favori sanatçı/albüm/tür + şu an çalan + çalma geçmişi (200) skorlaması, `Ana Sayfa`’da `Sizin İçin Önerilenler` 6 kart.
+
+- 💬 **Geri Bildirimler (v1.2):**
+  - Favori ekle/çıkar toast, `Sunucuyu Test Et` (Jellyfin `System/Info/Public`), kuyrukta sıradaki 3 önizleme.
 
 ---
 
@@ -86,11 +102,12 @@ npm run dev
 
 1. Uygulamayı ilk kez başlattığınızda otomatik olarak **Jellyfin Sunucu Bağlantısı** penceresi açılır.
 2. Aşağıdaki bilgileri girin:
-   - **Jellyfin Sunucu Adresi:** `http://192.168.1.xxx:8096` *(veya alan adınız)*
+   - **Jellyfin Sunucu Adresi:** `http://192.168.1.xxx:8096` *(veya alan adınız)* → yanındaki **Test Et** ile `ServerName vVersion` anında doğrula
    - **Kullanıcı Adı:** Jellyfin kullanıcı adınız
    - **Şifre:** Jellyfin şifreniz
 3. **"Jellyfin Sunucusuna Bağlan"** butonuna tıklayın.
 4. Başarılı bağlantı sonrası kütüphaneniz otomatik olarak taranır ve ana sayfanızda albümleriniz, sanatçılarınız ve şarkılarınız listelenir.
+5. **Jellyfin olmadan:** `Yerel Klasör Seç` ile bilgisayarındaki klasörü seç (Jellyfin bağlıyken de `Ana Sayfa` → `Yerel Klasör` banner’ından eklenebilir) → `mp3/flac/wav/ogg/opus/m4a` doğrudan `local-audio://` ile çalınır.
 
 ---
 
@@ -100,9 +117,12 @@ Uygulamayı bağımsız kurulabilir bir Windows programı haline getirmek için:
 
 ```bash
 npm run build
+# veya hızlı portable (tepsiye gerek yok)
+npm run build:vite && npx electron-builder --win --dir
 ```
 
-Derleme tamamlandığında `dist-electron/` klasörü içerisinde `Muse Setup 1.0.0.exe` kurulum dosyası hazır olacaktır.
+Derleme tamamlandığında `dist-electron/` içinde `Muse Setup 1.4.1.exe` (NSIS) ve `win-unpacked/Muse.exe` (portable, `icon_v2.ico` ile) hazır olur.
+> **Not - Akıllı Uygulama Denetimi:** İmzasız exe SAC tarafından engellenebilir. `Ayarlar → Windows Güvenliği → Akıllı Uygulama Denetimi → Kapalı/Değerlendirme` veya `Özellikler → Engellemeyi kaldır` ile çalıştırın. Kalıcı dağıtım için `OV/EV` sertifika ile `CSC_LINK` ile imzalayın.
 
 ---
 
@@ -110,34 +130,49 @@ Derleme tamamlandığında `dist-electron/` klasörü içerisinde `Muse Setup 1.
 
 ```
 muse/
+├── icon_v2.ico           # Uygulama & tray ikonu
 ├── electron/
-│   ├── main.cjs            # Electron ana süreç, Discord RPC, dosya indirme, medya tuşları
+│   ├── main.cjs            # Electron ana süreç, Discord RPC, offline/local protokoller, tray/mini, autoUpdater, medya tuşları
 │   └── preload.cjs         # Güvenli contextBridge IPC köprüsü
 ├── src/
-│   ├── components/         # TitleBar, Sidebar, PlayerBar, TrackTable, LyricsPanel, QueuePanel, LoginModal...
+│   ├── components/         # TitleBar, Sidebar, PlayerBar (sürüklenebilir), TrackTable, LyricsPanel, QueuePanel (önizleme), LoginModal (Test Et)...
 │   ├── context/
-│   │   ├── AuthContext.jsx   # Jellyfin sunucu oturumu ve yetkilendirme durumu
-│   │   └── PlayerContext.jsx # Çalma durumu, ses, sıra, favoriler ve discord senkronizasyonu
+│   │   ├── AuthContext.jsx   # Jellyfin oturumu
+│   │   ├── PlayerContext.jsx # Çalma, kuyruk, favori toast, playHistory
+│   │   └── ToastContext.jsx  # Global toast
 │   ├── services/
-│   │   ├── jellyfin.js     # Jellyfin REST API istemcisi (Auth, Library, Stream, Scrobble)
-│   │   ├── lyrics.js       # LRC söz ayrıştırıcı ve aktif satır tespiti
-│   │   └── storage.js      # LocalStorage kalıcılık yönetimi
-│   ├── views/              # Home, Search, Library, Album, Artist, Playlist, Favorites, Offline
-│   ├── index.css           # Spotify Dark Design System & Ambient Glow
-│   ├── App.jsx             # Ana arayüz ve sayfa yönlendiricisi
-│   └── main.jsx            # React giriş noktası
-├── package.json
+│   │   ├── jellyfin.js       # Jellyfin REST + stream fallback + 15s timeout
+│   │   ├── lyrics.js         # LRC parser (binary search)
+│   │   ├── storage.js        # LocalStorage + playHistory (200)
+│   │   ├── recommendation.js # Skor tabanlı öneri motoru
+│   │   └── toast.js          # (ToastContext ile entegre)
+│   ├── views/              # Home (öneriler + yerel), Search (server-side), Library, Album, Artist, Playlist, Favorites, Offline, Local
+│   ├── index.css           # Spotify Dark System & Ambient Glow
+│   ├── App.jsx             # Yönlendirici + mini-player layout + libraryError banner
+│   └── main.jsx            # Auth > Toast > Player provider zinciri
+├── package.json            # v1.4.1, publish github, win.icon, extraResources
 ├── vite.config.js
 └── README.md
 ```
 
 ---
 
+## 🆕 Yenilikler
+
+- **v1.4.1** - Tray/Window `icon_v2.ico` fix (`extraResources`), `HomeView` yerel klasör Jellyfin ile birlikte görünür
+- **v1.4.0** - `Tray` & `Mini Player (380x200 alwaysOnTop)`, `icon_v2.ico`, yerel + Jellyfin paralel
+- **v1.3.0** - Öneriler deterministik + `useMemo`, offline MIME düzeltmesi, yerel klasör seçimi
+- **v1.2.0** - Onboarding `Test Et`, kuyrukta sıradaki 3 önizleme, favori `toast`, `recommendation.js` + `Home` öneriler
+- **v1.1.0** - Server-side arama, `Mini Player` temel, sürüklenebilir `PlayerBar`
+- **v1.0.1** - `electron-updater` GitHub Releases otomatiği, `net.fetch` offline indirme, `storage` obfuscation
+
+---
+
 ## 🔒 Gizlilik ve Güvenlik
 
-- Tüm kimlik doğrulama anahtarları ve bağlantı bilgileri **yalnızca yerel bilgisayarınızda** (`localStorage`) şifreli/güvenli tutulur.
-- Hiçbir üçüncü taraf sunucuya veya analitik servisine veri gönderilmez.
-- İndirilen şarkılar bilgisayarınızın yerel `userData/offline_music` klasöründe saklanır.
+- Tüm kimlik doğrulama anahtarları ve bağlantı bilgileri **yalnızca yerel bilgisayarınızda** (`localStorage` base64 obfuscation) tutulur.
+- Hiçbir üçüncü taraf sunucuya veya analitik servisine veri gönderilmez (Discord RPC isteğe bağlı, GitHub updater sadece release kontrolü).
+- İndirilen şarkılar `userData/offline_music` klasöründe doğru MIME ile saklanır.
 
 ---
 
