@@ -9,24 +9,24 @@ export default function SearchView({ searchQuery, libraryData, onSelectAlbum, on
   const [filterType, setFilterType] = useState('all');
   const { playTrack } = usePlayer();
 
-  const query = (searchQuery || '').trim().toLowerCase();
+  const query = (searchQuery || '').trim().toLocaleLowerCase('tr-TR');
 
   const tracks = (libraryData.tracks || []).filter(t =>
     !query ||
-    t.title?.toLowerCase().includes(query) ||
-    t.artist?.toLowerCase().includes(query) ||
-    t.album?.toLowerCase().includes(query)
+    t.title?.toLocaleLowerCase('tr-TR').includes(query) ||
+    t.artist?.toLocaleLowerCase('tr-TR').includes(query) ||
+    t.album?.toLocaleLowerCase('tr-TR').includes(query)
   );
 
   const albums = (libraryData.albums || []).filter(a =>
     !query ||
-    a.name?.toLowerCase().includes(query) ||
-    a.artist?.toLowerCase().includes(query)
+    a.name?.toLocaleLowerCase('tr-TR').includes(query) ||
+    a.artist?.toLocaleLowerCase('tr-TR').includes(query)
   );
 
   const artists = (libraryData.artists || []).filter(a =>
     !query ||
-    a.name?.toLowerCase().includes(query)
+    a.name?.toLocaleLowerCase('tr-TR').includes(query)
   );
 
   const topResult = tracks[0] || albums[0] || artists[0];

@@ -249,12 +249,15 @@ export function PlayerProvider({ children }) {
     };
 
     const onError = () => {
-      console.error('Audio playback error:', audio.error);
+      const err = audio.error;
+      console.error('Audio playback error:', err, 'track:', currentTrackRef.current);
       setIsPlaying(false);
       isPlayingRef.current = false;
-      // Auto-skip on error if repeat not 'one'
-      if (repeatMode !== 'one' && queueRef.current.length > 1) {
-        setTimeout(() => nextTrack(), 800);
+      // Don't auto-skip silently - let user see error. Only auto-skip if explicitly enabled
+      // Previously: if (repeatMode !== 'one' && queueRef.current.length > 1) setTimeout(() => nextTrack(), 800);
+      // Show brief feedback in console; UI will stay on failed track so user can retry or manually skip
+      if (err?.code === 4) {
+        console.warn(`Kaynak bulunamadı veya Jellyfin token süresi dolmuş olabilir: ${currentTrackRef.current?.title}`);
       }
     };
 

@@ -162,7 +162,7 @@ export async function getAlbums(serverUrl, token, userId, artistId = '', parentI
   }));
 }
 
-export async function getTracks(serverUrl, token, userId, albumId = '', artistId = '', parentId = '', search = '', limit = 200) {
+export async function getTracks(serverUrl, token, userId, albumId = '', artistId = '', parentId = '', search = '', limit = 500) {
   const cleanUrl = normalizeServerUrl(serverUrl);
   const params = new URLSearchParams({
     IncludeItemTypes: 'Audio',
@@ -178,9 +178,9 @@ export async function getTracks(serverUrl, token, userId, albumId = '', artistId
   if (parentId && !albumId) params.append('ParentId', parentId);
   if (search) params.append('SearchTerm', search);
 
-  const res = await fetch(`${cleanUrl}/Users/${userId}/Items?${params.toString()}`, {
+  const res = await fetchWithTimeout(`${cleanUrl}/Users/${userId}/Items?${params.toString()}`, {
     headers: { 'X-Emby-Authorization': getAuthHeader(token) },
-  });
+  }, 15000);
   if (!res.ok) throw new Error('Şarkılar alınamadı.');
   const data = await res.json();
   return (data.Items || []).map(item => {

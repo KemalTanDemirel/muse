@@ -9,7 +9,7 @@ export default function AlbumView({ album, libraryData, onSelectArtist }) {
   if (!album) return null;
 
   const albumTracks = (libraryData.tracks || []).filter(
-    t => t.albumId === album.id || t.album?.toLowerCase() === album.name?.toLowerCase()
+    t => t.albumId === album.id || t.album?.toLocaleLowerCase('tr-TR') === album.name?.toLocaleLowerCase('tr-TR')
   );
 
   const totalDurationSec = albumTracks.reduce((acc, t) => acc + (t.duration || 0), 0);

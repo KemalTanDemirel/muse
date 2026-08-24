@@ -10,11 +10,11 @@ export default function ArtistView({ artist, libraryData, onSelectAlbum }) {
   if (!artist) return null;
 
   const artistTracks = (libraryData.tracks || []).filter(
-    t => t.artistId === artist.id || t.artist?.toLowerCase().includes(artist.name?.toLowerCase())
+    t => t.artistId === artist.id || t.artist?.toLocaleLowerCase('tr-TR').includes(artist.name?.toLocaleLowerCase('tr-TR'))
   );
 
   const artistAlbums = (libraryData.albums || []).filter(
-    a => a.artistId === artist.id || a.artist?.toLowerCase().includes(artist.name?.toLowerCase())
+    a => a.artistId === artist.id || a.artist?.toLocaleLowerCase('tr-TR').includes(artist.name?.toLocaleLowerCase('tr-TR'))
   );
 
   const isArtistPlaying = isPlaying && artistTracks.some(t => t.id === currentTrack?.id);
