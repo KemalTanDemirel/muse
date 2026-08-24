@@ -9,6 +9,7 @@ const STORAGE_KEYS = {
   SHUFFLE: 'muse_shuffle',
   REPEAT: 'muse_repeat',
   FAVORITES: 'muse_favorites',
+  PLAY_HISTORY: 'muse_play_history',
 };
 
 // Simple base64 obfuscation to avoid plain-text token in devtools at a glance
@@ -113,5 +114,27 @@ export const Storage = {
   saveFavorites(favs) {
     if (!Array.isArray(favs)) return;
     safeSet(STORAGE_KEYS.FAVORITES, JSON.stringify(favs));
+  },
+
+  getPlayHistory() {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.PLAY_HISTORY);
+      const parsed = data ? JSON.parse(data) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  },
+
+  pushPlayHistory(trackId) {
+    try {
+      const hist = this.getPlayHistory();
+      hist.unshift({ id: trackId, at: Date.now() });
+      // Keep last 200
+      const trimmed = hist.slice(0, 200);
+      safeSet(STORAGE_KEYS.PLAY_HISTORY, JSON.stringify(trimmed));
+    } catch {}
+  },
+
+  clearPlayHistory() {
+    try { localStorage.removeItem(STORAGE_KEYS.PLAY_HISTORY); } catch {}
   },
 };

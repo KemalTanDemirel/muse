@@ -3,11 +3,14 @@ import { Storage } from '../services/storage';
 import { reportPlaybackStart, reportPlaybackProgress, toggleFavorite as apiToggleFavorite, getTrackLyrics } from '../services/jellyfin';
 import { useAuth } from './AuthContext';
 import { parseLrc } from '../services/lyrics';
+import { useToast } from './ToastContext';
 
 const PlayerContext = createContext(null);
 
 export function PlayerProvider({ children }) {
   const { isConnected, serverUrl, token, userId } = useAuth();
+  let showToast = () => {};
+  try { showToast = useToast().showToast; } catch {}
 
   const [currentTrack, setCurrentTrack] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -131,6 +134,8 @@ export function PlayerProvider({ children }) {
         audio.play().catch(err2 => console.log('Fallback playback failed:', err2.message));
       }
     });
+    // Record play history for recommendations
+    Storage.pushPlayHistory(track.id);
 
     // Lyrics handling - support both string LRC and array
     if (Array.isArray(track.lyrics) && track.lyrics.length > 0) {
@@ -342,6 +347,7 @@ export function PlayerProvider({ children }) {
     const newFavs = isFav ? favorites.filter(id => id !== track.id) : [...favorites, track.id];
     setFavorites(newFavs);
     Storage.saveFavorites(newFavs);
+    showToast(isFav ? 'Beğenilenlerden çıkarıldı' : '♥ Beğenilenlere eklendi', isFav ? 'info' : 'success');
 
     if (isConnected) {
       apiToggleFavorite(serverUrl, token, userId, track.id, !isFav).catch(() => {});

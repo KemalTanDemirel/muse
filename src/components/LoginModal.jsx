@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Server, X, Check, AlertCircle, Loader2, LogOut } from 'lucide-react';
+import { Server, X, Check, AlertCircle, Loader2, LogOut, Wifi } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { pingServer } from '../services/jellyfin';
 
 export default function LoginModal() {
   const {
@@ -18,6 +19,21 @@ export default function LoginModal() {
   const [username, setUsername] = useState(currentUser || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [pingState, setPingState] = useState(null); // null | 'loading' | 'ok' | 'fail'
+  const [pingInfo, setPingInfo] = useState('');
+
+  const handleTestServer = async () => {
+    if (!serverUrl.trim()) { setError('Sunucu adresi girin.'); return; }
+    setPingState('loading'); setPingInfo(''); setError('');
+    try {
+      const info = await pingServer(serverUrl);
+      setPingState('ok');
+      setPingInfo(`${info.ServerName || 'Jellyfin'} v${info.Version || ''}`.trim());
+    } catch (e) {
+      setPingState('fail');
+      setPingInfo(e.message);
+    }
+  };
 
   if (!isLoginModalOpen) return null;
 
@@ -119,14 +135,24 @@ export default function LoginModal() {
           <form onSubmit={handleSubmit}>
             <div className="form-group">
               <label className="form-label">Jellyfin Sunucu Adresi</label>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="http://192.168.1.100:8096 veya https://jellyfin.domain"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                required
-              />
+              <div style={{ display:'flex', gap:'8px' }}>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="http://192.168.1.100:8096 veya https://jellyfin.domain"
+                  value={serverUrl}
+                  onChange={(e) => { setServerUrl(e.target.value); setPingState(null); }}
+                  required
+                  style={{ flex:1 }}
+                />
+                <button type="button" onClick={handleTestServer} disabled={pingState==='loading'} style={{ background: pingState==='ok' ? '#1ed760' : pingState==='fail' ? '#e81123' : '#2a2a2a', color: pingState ? '#fff' : '#a7a7a7', border:'1px solid rgba(255,255,255,0.1)', borderRadius:'6px', padding:'0 14px', fontSize:'12px', fontWeight:700, cursor:'pointer', display:'flex', alignItems:'center', gap:'6px', whiteSpace:'nowrap' }}>
+                  {pingState==='loading' ? <Loader2 size={14} className="spin" /> : <Wifi size={14} />}
+                  {pingState==='ok' ? 'Bağlı' : pingState==='fail' ? 'Hata' : 'Test Et'}
+                </button>
+              </div>
+              {pingState==='ok' && <div style={{ fontSize:'11px', color:'#1ed760', marginTop:'4px' }}>✓ {pingInfo} - Sunucuya erişilebiliyor</div>}
+              {pingState==='fail' && <div style={{ fontSize:'11px', color:'#ff6b6b', marginTop:'4px' }}>✗ {pingInfo}</div>}
+              <div style={{ fontSize:'11px', color:'#666', marginTop:'4px' }}>Örnek: http://192.168.1.169:8096</div>
             </div>
 
             <div className="form-group">

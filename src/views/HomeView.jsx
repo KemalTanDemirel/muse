@@ -5,6 +5,8 @@ import ArtistCard from '../components/ArtistCard';
 import TrackTable from '../components/TrackTable';
 import { usePlayer } from '../context/PlayerContext';
 import { useAuth } from '../context/AuthContext';
+import { getRecommendations } from '../services/recommendation';
+import { Storage } from '../services/storage';
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -15,7 +17,7 @@ function getGreeting() {
 }
 
 export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, onSelectPlaylist, isLoading }) {
-  const { playTrack } = usePlayer();
+  const { playTrack, currentTrack, favorites } = usePlayer();
   const { isConnected, setIsLoginModalOpen } = useAuth();
   const greeting = getGreeting();
 
@@ -23,6 +25,7 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
   const artists = libraryData.artists || [];
   const tracks = libraryData.tracks || [];
   const playlists = libraryData.playlists || [];
+  const recommendations = isConnected && tracks.length > 5 ? getRecommendations(libraryData, favorites, Storage.getPlayHistory(), currentTrack, 6) : [];
 
   const quickPicks = [
     ...(playlists.slice(0, 3).map(p => ({ ...p, type: 'playlist' }))),
@@ -163,6 +166,29 @@ export default function HomeView({ libraryData, onSelectAlbum, onSelectArtist, o
                   else if (tracks.length > 0) playTrack(tracks[0], tracks, 0);
                 }}
               />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {recommendations.length > 0 && (
+        <div>
+          <div className="section-header">
+            <h2 className="section-title">✨ Sizin İçin Önerilenler</h2>
+            <button className="tag-btn" onClick={() => {
+              if (recommendations.length > 0) playTrack(recommendations[0], recommendations, 0);
+            }}>Tümünü Çal</button>
+          </div>
+          <div className="cards-grid">
+            {recommendations.map(t => (
+              <div key={`rec-${t.id}`} className="media-card" onClick={() => playTrack(t, recommendations, recommendations.indexOf(t))}>
+                <div className="card-img-wrapper">
+                  <img src={t.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400'} alt={t.title} className="card-img" />
+                  <button className="card-play-btn" onClick={(e) => { e.stopPropagation(); playTrack(t, recommendations, recommendations.indexOf(t)); }}><Play size={18} fill="#000" /></button>
+                </div>
+                <div className="card-title">{t.title}</div>
+                <div className="card-subtitle">{t.artist} • <span style={{ color:'#1ed760' }}>{t.reason}</span></div>
+              </div>
             ))}
           </div>
         </div>

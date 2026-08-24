@@ -198,6 +198,7 @@ export async function getTracks(serverUrl, token, userId, albumId = '', artistId
       album: item.Album || 'Bilinmeyen Albüm',
       albumId: item.AlbumId || '',
       duration: durationSec,
+      genres: item.Genres || [],
       trackNumber: item.IndexNumber || 1,
       discNumber: item.ParentIndexNumber || 1,
       streamUrl,
