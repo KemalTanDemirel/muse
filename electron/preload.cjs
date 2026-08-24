@@ -29,6 +29,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteOfflineTrack: (trackId) => ipcRenderer.invoke('track-delete-offline', trackId),
   getOfflineAudioUrl: (trackId) => ipcRenderer.invoke('track-get-offline-url', trackId),
 
+  // Auto-updater
+  checkForUpdate: () => ipcRenderer.invoke('update-check'),
+  installUpdate: () => ipcRenderer.send('update-install'),
+  onUpdateStatus: (callback) => {
+    const handler = (_event, status) => callback(status);
+    ipcRenderer.on('update-status', handler);
+    return () => ipcRenderer.removeListener('update-status', handler);
+  },
+
   // Platform info
   isElectron: true,
   platform: process.platform,

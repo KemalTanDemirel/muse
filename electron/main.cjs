@@ -1,7 +1,21 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, protocol, net, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 // http/https removed - using Electron net.fetch for downloads
+
+// Auto-updater - only in packaged build
+let autoUpdater = null;
+try {
+  if (app.isPackaged) {
+    const updater = require('electron-updater');
+    autoUpdater = updater.autoUpdater;
+    const log = require('electron-log');
+    autoUpdater.logger = log;
+    autoUpdater.logger.transports.file.level = 'info';
+  }
+} catch (e) {
+  console.log('autoUpdater not available:', e.message);
+}
 
 let mainWindow = null;
 let discordClient = null;
@@ -147,6 +161,37 @@ function createWindow() {
   }
 }
 
+function setupAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) return;
+  // Check for updates 3s after launch, then every 6 hours
+  const check = () => {
+    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+  };
+  setTimeout(check, 3000);
+  setInterval(check, 6 * 60 * 60 * 1000);
+
+  autoUpdater.on('update-available', () => {
+    console.log('Update available - downloading...');
+    mainWindow?.webContents.send('update-status', { type: 'available' });
+  });
+  autoUpdater.on('update-downloaded', () => {
+    console.log('Update downloaded');
+    mainWindow?.webContents.send('update-status', { type: 'downloaded' });
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Güncelleme Hazır',
+      message: 'Yeni sürüm indirildi. Uygulama yeniden başlatılarak güncellenecek.',
+      buttons: ['Şimdi Yeniden Başlat', 'Sonra'],
+      defaultId: 0,
+    }).then(res => {
+      if (res.response === 0) autoUpdater.quitAndInstall();
+    });
+  });
+  autoUpdater.on('error', (err) => {
+    console.log('AutoUpdater error:', err?.message || err);
+  });
+}
+
 app.whenReady().then(() => {
   protocol.handle('offline-audio', (request) => {
     const rawId = request.url.replace('offline-audio://', '').split('?')[0];
@@ -166,6 +211,7 @@ app.whenReady().then(() => {
 
   createWindow();
   setupDiscordRPC();
+  setupAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -291,4 +337,17 @@ ipcMain.handle('track-get-offline-url', (_event, trackId) => {
     return `offline-audio://${trackId}`;
   }
   return null;
+});
+
+ipcMain.handle('update-check', async () => {
+  if (!autoUpdater) return { available: false, reason: 'dev-mode' };
+  try {
+    const res = await autoUpdater.checkForUpdates();
+    return { available: !!res, version: res?.updateInfo?.version || null };
+  } catch (e) {
+    return { available: false, error: e.message };
+  }
+});
+ipcMain.on('update-install', () => {
+  if (autoUpdater) autoUpdater.quitAndInstall();
 });

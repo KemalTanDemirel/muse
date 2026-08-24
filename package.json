@@ -1,6 +1,6 @@
 {
   "name": "muse-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Spotify-like Desktop Music Player for Jellyfin with Discord RPC & Offline Mode",
   "main": "electron/main.cjs",
   "author": "Personal",
@@ -17,6 +17,8 @@
   },
   "dependencies": {
     "discord-rpc": "^4.0.1",
+    "electron-log": "^5.4.4",
+    "electron-updater": "^6.8.9",
     "lucide-react": "^1.16.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -42,6 +44,13 @@
     ],
     "win": {
       "target": "nsis"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "KemalTanDemirel",
+        "repo": "muse"
+      }
+    ]
   }
 }
