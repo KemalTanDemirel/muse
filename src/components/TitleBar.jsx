@@ -47,7 +47,7 @@ export default function TitleBar() {
         <button className="titlebar-btn" onClick={handleMaximize} title={isMaximized ? "Geri Yükle" : "Büyüt"}>
           {isMaximized ? <Copy size={12} /> : <Square size={12} />}
         </button>
-        <button className="titlebar-btn close" onClick={handleClose} title="Kapat">
+        <button className="titlebar-btn close" onClick={handleClose} title="Tepsiye Gizle">
           <X size={14} />
         </button>
       </div>

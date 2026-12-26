@@ -4,18 +4,46 @@ import TrackTable from '../components/TrackTable';
 import AlbumCard from '../components/AlbumCard';
 import { usePlayer } from '../context/PlayerContext';
 
-export default function ArtistView({ artist, libraryData, onSelectAlbum }) {
+const norm = (v) => String(v ?? '').trim().toLocaleLowerCase('tr-TR');
+const splitNames = (value) => String(value ?? '').split(',').map(norm).filter(Boolean);
+
+export default function ArtistView({ artist, libraryData, localTracks = [], onSelectAlbum }) {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
 
   if (!artist) return null;
 
-  const artistTracks = (libraryData.tracks || []).filter(
-    t => t.artistId === artist.id || t.artist?.toLocaleLowerCase('tr-TR').includes(artist.name?.toLocaleLowerCase('tr-TR'))
+  const artistName = norm(artist.name);
+
+  const matchesArtist = (nameValue) => splitNames(nameValue).includes(artistName);
+
+  const combinedTracks = [...(libraryData.tracks || []), ...localTracks];
+
+  const artistTracks = combinedTracks.filter(
+    t => (artist.id && t.artistId === artist.id) || matchesArtist(t.artist)
   );
 
-  const artistAlbums = (libraryData.albums || []).filter(
-    a => a.artistId === artist.id || a.artist?.toLocaleLowerCase('tr-TR').includes(artist.name?.toLocaleLowerCase('tr-TR'))
+  const libraryAlbums = (libraryData.albums || []).filter(
+    a => (artist.id && a.artistId === artist.id) || matchesArtist(a.artist)
   );
+
+  // Derive pseudo-albums from local tracks when the artist has no Jellyfin albums
+  const seenAlbums = new Set(libraryAlbums.map(a => norm(a.name)));
+  const localAlbums = [];
+  for (const t of localTracks) {
+    if (!matchesArtist(t.artist)) continue;
+    const albumName = t.album || 'Yerel Albüm';
+    const key = norm(albumName);
+    if (seenAlbums.has(key)) continue;
+    seenAlbums.add(key);
+    localAlbums.push({
+      id: null,
+      name: albumName,
+      artist: artist.name,
+      year: '',
+      imageUrl: t.imageUrl || null,
+    });
+  }
+  const artistAlbums = [...libraryAlbums, ...localAlbums];
 
   const isArtistPlaying = isPlaying && artistTracks.some(t => t.id === currentTrack?.id);
 
@@ -72,7 +100,7 @@ export default function ArtistView({ artist, libraryData, onSelectAlbum }) {
       <div>
         <h2 className="section-title" style={{ marginBottom: '16px' }}>Şarkılar</h2>
         <TrackTable
-          tracks={artistTracks.slice(0, 10)}
+          tracks={artistTracks}
           showCover={true}
           showAlbum={true}
           onSelectAlbum={onSelectAlbum}
@@ -85,11 +113,11 @@ export default function ArtistView({ artist, libraryData, onSelectAlbum }) {
           <div className="cards-grid">
             {artistAlbums.map(album => (
               <AlbumCard
-                key={album.id}
+                key={album.id || `local-${album.name}`}
                 album={album}
                 onClick={() => onSelectAlbum(album)}
                 onPlay={() => {
-                  const aTracks = artistTracks.filter(t => t.albumId === album.id || t.album === album.name);
+                  const aTracks = artistTracks.filter(t => (album.id && t.albumId === album.id) || norm(t.album) === norm(album.name));
                   if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
                 }}
               />

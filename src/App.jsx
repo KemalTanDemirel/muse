@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import TitleBar from './components/TitleBar';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -6,6 +6,7 @@ import PlayerBar from './components/PlayerBar';
 import LyricsPanel from './components/LyricsPanel';
 import QueuePanel from './components/QueuePanel';
 import LoginModal from './components/LoginModal';
+import { UpdateBanner } from './components/UpdateStatus';
 
 import HomeView from './views/HomeView';
 import SearchView from './views/SearchView';
@@ -22,7 +23,7 @@ import { getArtists, getAlbums, getTracks, getPlaylists } from './services/jelly
 
 export default function App() {
   const { isConnected, serverUrl, token, userId } = useAuth();
-  const { ambientColor } = usePlayer();
+  const { ambientColor, offlineTracks, mergeFavorites } = usePlayer();
 
   const [isMiniPlayer, setIsMiniPlayer] = useState(false);
   useEffect(() => {
@@ -51,6 +52,46 @@ export default function App() {
   const [isLoadingLibrary, setIsLoadingLibrary] = useState(false);
   const [libraryError, setLibraryError] = useState(null);
 
+  // Local folder state (works with or without Jellyfin)
+  const [localFolder, setLocalFolder] = useState('');
+  const [localTracks, setLocalTracks] = useState([]);
+  const [isScanningLocal, setIsScanningLocal] = useState(false);
+
+  const scanLocalFolder = useCallback(async (folder) => {
+    if (!folder || !window.electronAPI?.scanLocalFolder) {
+      setLocalTracks([]);
+      return;
+    }
+    setIsScanningLocal(true);
+    try {
+      const res = await window.electronAPI.scanLocalFolder(folder);
+      setLocalTracks(Array.isArray(res) ? res : []);
+    } catch {
+      setLocalTracks([]);
+    } finally {
+      setIsScanningLocal(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!window.electronAPI?.getLocalFolder) return;
+    window.electronAPI.getLocalFolder().then(folder => {
+      if (folder) {
+        setLocalFolder(folder);
+        scanLocalFolder(folder);
+      }
+    }).catch(() => {});
+  }, [scanLocalFolder]);
+
+  const handleSelectLocalFolder = useCallback(async () => {
+    if (!window.electronAPI?.selectLocalFolder) return;
+    const folder = await window.electronAPI.selectLocalFolder();
+    if (folder) {
+      setLocalFolder(folder);
+      await scanLocalFolder(folder);
+    }
+  }, [scanLocalFolder]);
+
   const loadLibrary = async () => {
     if (!isConnected || !serverUrl || !token || !userId) {
       setLibraryData({ artists: [], albums: [], tracks: [], playlists: [] });
@@ -73,12 +114,15 @@ export default function App() {
       const playlists = playlistsR.status === 'fulfilled' ? playlistsR.value : [];
       const failed = results.filter(r => r.status === 'rejected');
       if (failed.length === results.length) {
-        throw new Error('Tüm kütüphane istekleri başarısız - sunucu veya ağ hatası');
+        throw new Error(failed[0]?.reason?.message || 'Tüm kütüphane istekleri başarısız - sunucu veya ağ hatası');
       }
       if (failed.length > 0) {
         console.warn('Partial library load failures:', failed.map(f => f.reason?.message));
       }
       setLibraryData({ artists, albums, tracks, playlists });
+      // Merge server-side favorites so heart icons reflect Jellyfin state
+      const serverFavIds = tracks.filter(t => t.isFavorite).map(t => t.id);
+      if (serverFavIds.length > 0) mergeFavorites(serverFavIds);
     } catch (err) {
       console.error('Failed to load Jellyfin music data:', err);
       setLibraryError(err.message);
@@ -118,17 +162,80 @@ export default function App() {
     }
   };
 
-  const handleSelectAlbum = (album) => navigateTo('album', { type: 'album', data: album });
-  const handleSelectArtist = (artist) => navigateTo('artist', { type: 'artist', data: artist });
-  const handleSelectPlaylist = (playlist) => navigateTo('playlist', { type: 'playlist', data: playlist });
+  // Accept either an object or an id/name string (track tables pass string ids/names)
+  const handleSelectAlbum = (albumInput) => {
+    if (!albumInput) return;
+    let album = albumInput;
+    if (typeof albumInput !== 'object') {
+      const needle = String(albumInput);
+      const needleLower = needle.toLocaleLowerCase('tr-TR');
+      const found = (libraryData.albums || []).find(
+        a => a.id === needle || a.name?.toLocaleLowerCase('tr-TR') === needleLower
+      );
+      if (found) {
+        album = found;
+      } else {
+        const extraTrack = [...offlineTracks, ...localTracks].find(
+          t => t.albumId === needle || t.album?.toLocaleLowerCase('tr-TR') === needleLower
+        );
+        if (!extraTrack) return;
+        album = {
+          id: extraTrack.albumId || null,
+          name: extraTrack.album,
+          artist: extraTrack.artist || '',
+          year: '',
+          imageUrl: extraTrack.imageUrl || null,
+        };
+      }
+    }
+    navigateTo('album', { type: 'album', data: album });
+  };
+
+  const handleSelectArtist = (artistInput) => {
+    if (!artistInput) return;
+    let artist = artistInput;
+    if (typeof artistInput !== 'object') {
+      const needle = String(artistInput).trim();
+      const needleLower = needle.toLocaleLowerCase('tr-TR');
+      const nameParts = needle.split(',').map(p => p.trim().toLocaleLowerCase('tr-TR')).filter(Boolean);
+      const found = (libraryData.artists || []).find(
+        a => a.id === needle || a.name?.toLocaleLowerCase('tr-TR') === needleLower
+      ) || (libraryData.artists || []).find(
+        a => nameParts.includes(a.name?.toLocaleLowerCase('tr-TR'))
+      );
+      if (found) {
+        artist = found;
+      } else {
+        const extraTrack = [...offlineTracks, ...localTracks].find(
+          t => t.artistId === needle || t.artist?.toLocaleLowerCase('tr-TR') === needleLower
+        );
+        if (!extraTrack) return;
+        const extraName = String(extraTrack.artist || '').split(',')[0].trim() || extraTrack.artist;
+        artist = { id: extraTrack.artistId || null, name: extraName, overview: '', imageUrl: null };
+      }
+    }
+    navigateTo('artist', { type: 'artist', data: artist });
+  };
+
+  const handleSelectPlaylist = (playlistInput) => {
+    if (!playlistInput) return;
+    let playlist = playlistInput;
+    if (typeof playlistInput !== 'object') {
+      const needle = String(playlistInput);
+      const found = (libraryData.playlists || []).find(p => p.id === needle || p.name === needle);
+      if (!found) return;
+      playlist = found;
+    }
+    navigateTo('playlist', { type: 'playlist', data: playlist });
+  };
 
   if (isMiniPlayer) {
     return (
       <div className="app-container mini-mode">
         <TitleBar />
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', padding: '12px', gap: '12px', background: '#121212' }}>
+        <div className="mini-player-body">
           <PlayerBar isMini={true} onExpand={() => window.electronAPI?.toggleMiniPlayer(false)} />
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+          <div className="mini-player-actions">
             <button className="tag-btn" onClick={() => window.electronAPI?.toggleMiniPlayer(false)}>Genişlet</button>
             <button className="tag-btn" onClick={() => window.electronAPI?.quitApp()}>Çıkış</button>
           </div>
@@ -144,9 +251,11 @@ export default function App() {
       <div className="app-workspace">
         <Sidebar
           currentView={currentView}
-          setCurrentView={(v) => navigateTo(v, null)}
+          onNavigate={(v) => navigateTo(v, null)}
+          onSelectAlbum={handleSelectAlbum}
+          onSelectArtist={handleSelectArtist}
+          onSelectPlaylist={handleSelectPlaylist}
           selectedItem={selectedItem}
-          setSelectedItem={setSelectedItem}
           libraryData={libraryData}
         />
 
@@ -171,6 +280,10 @@ export default function App() {
               onSelectArtist={handleSelectArtist}
               onSelectPlaylist={handleSelectPlaylist}
               isLoading={isLoadingLibrary}
+              localTracks={localTracks}
+              localFolder={localFolder}
+              isScanningLocal={isScanningLocal}
+              onSelectLocalFolder={handleSelectLocalFolder}
             />
           )}
 
@@ -178,6 +291,7 @@ export default function App() {
             <SearchView
               searchQuery={searchQuery}
               libraryData={libraryData}
+              localTracks={localTracks}
               onSelectAlbum={handleSelectAlbum}
               onSelectArtist={handleSelectArtist}
             />
@@ -189,6 +303,10 @@ export default function App() {
               onSelectAlbum={handleSelectAlbum}
               onSelectArtist={handleSelectArtist}
               onSelectPlaylist={handleSelectPlaylist}
+              localTracks={localTracks}
+              localFolder={localFolder}
+              isScanningLocal={isScanningLocal}
+              onSelectLocalFolder={handleSelectLocalFolder}
             />
           )}
 
@@ -196,6 +314,7 @@ export default function App() {
             <AlbumView
               album={selectedItem?.data}
               libraryData={libraryData}
+              localTracks={localTracks}
               onSelectArtist={handleSelectArtist}
             />
           )}
@@ -204,6 +323,7 @@ export default function App() {
             <ArtistView
               artist={selectedItem?.data}
               libraryData={libraryData}
+              localTracks={localTracks}
               onSelectAlbum={handleSelectAlbum}
             />
           )}
@@ -220,6 +340,7 @@ export default function App() {
           {currentView === 'favorites' && (
             <FavoritesView
               libraryData={libraryData}
+              localTracks={localTracks}
               onSelectArtist={handleSelectArtist}
               onSelectAlbum={handleSelectAlbum}
             />
@@ -246,6 +367,7 @@ export default function App() {
       <PlayerBar />
 
       <LoginModal />
+      <UpdateBanner />
     </div>
   );
 }

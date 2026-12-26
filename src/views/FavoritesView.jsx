@@ -1,12 +1,22 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Play, Pause, Heart } from 'lucide-react';
 import TrackTable from '../components/TrackTable';
 import { usePlayer } from '../context/PlayerContext';
 
-export default function FavoritesView({ libraryData, onSelectArtist, onSelectAlbum }) {
-  const { currentTrack, isPlaying, playTrack, togglePlay, favorites } = usePlayer();
+export default function FavoritesView({ libraryData, localTracks = [], onSelectArtist, onSelectAlbum }) {
+  const { currentTrack, isPlaying, playTrack, togglePlay, favorites, offlineTracks } = usePlayer();
 
-  const favoriteTracks = (libraryData.tracks || []).filter(t => favorites.includes(t.id));
+  const favoriteTracks = useMemo(() => {
+    const seen = new Set();
+    const result = [];
+    for (const t of [...(libraryData.tracks || []), ...offlineTracks, ...localTracks]) {
+      if (!t?.id || seen.has(t.id) || !favorites.includes(t.id)) continue;
+      seen.add(t.id);
+      result.push(t);
+    }
+    return result;
+  }, [libraryData.tracks, offlineTracks, localTracks, favorites]);
+
   const isFavoritesPlaying = isPlaying && favoriteTracks.some(t => t.id === currentTrack?.id);
 
   const handlePlayFavorites = () => {

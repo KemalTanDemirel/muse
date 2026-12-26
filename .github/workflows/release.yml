@@ -1,0 +1,64 @@
+name: Release & Auto-Update
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Ensure unique version (bump patch if release tag exists)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          for ($i = 0; $i -lt 50; $i++) {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            $tag = "v$($pkg.version)"
+            $null = gh release view $tag --json tagName 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "No existing release for $tag - building v$($pkg.version)"
+              break
+            }
+            Write-Host "Release $tag already exists - bumping patch version"
+            npm version patch --no-git-tag-version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "npm version patch failed" }
+          }
+          exit 0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build renderer (Vite)
+        run: npm run build:vite
+
+      - name: Build & publish Windows installer
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          EP_GH_IGNORE_TIME: true

@@ -67,6 +67,7 @@ export default function PlayerBar({ isMini = false, onExpand }) {
   const isFavorite = currentTrack && favorites.includes(currentTrack.id);
   const isDownloaded = currentTrack && offlineTracks.some(t => t.id === currentTrack.id);
   const isDownloading = currentTrack && downloadingIds.has(currentTrack.id);
+  const isLocalTrack = currentTrack && (currentTrack.isLocal || String(currentTrack.streamUrl || '').startsWith('local-audio://'));
 
   const getPercentFromEvent = (e, ref) => {
     if (!ref.current) return 0;
@@ -227,7 +228,7 @@ export default function PlayerBar({ isMini = false, onExpand }) {
       </div>
 
       <div className="player-right">
-        {currentTrack && (
+        {currentTrack && !isLocalTrack && (
           <button
             className={`ctrl-btn ${isDownloaded ? 'active' : ''}`}
             onClick={() => {

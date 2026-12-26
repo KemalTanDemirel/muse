@@ -1,6 +1,6 @@
 {
   "name": "muse-desktop",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Spotify-like Desktop Music Player for Jellyfin with Discord RPC & Offline Mode",
   "main": "electron/main.cjs",
   "author": "Personal",
@@ -52,11 +52,21 @@
       "target": "nsis",
       "icon": "icon_v2.ico"
     },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Muse",
+      "deleteAppDataOnUninstall": false
+    },
     "publish": [
       {
         "provider": "github",
         "owner": "KemalTanDemirel",
-        "repo": "muse"
+        "repo": "muse",
+        "releaseType": "release"
       }
     ]
   }

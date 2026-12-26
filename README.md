@@ -45,8 +45,9 @@ Kendi ev sunucunuzda (NAS, Raspberry Pi, Home Server veya yerel PC) barındırd�
   - `380x200` her zaman üstte mini pencere (`PictureInPicture` butonu), `Tray` → Göster, Oynat/Duraklat, Sonraki/Önceki, Mini toggle, Çıkış.
   - Kapat → tepsiye gizle, çift tık göster. `icon_v2.ico` ile görev çubuğu/tepsi logosu.
 
-- 🔄 **Otomatik Güncelleme (v1.0.1):**
-  - `electron-updater` ile GitHub Releases (`KemalTanDemirel/muse`) kontrolü (açılış 3sn + 6 saat), yeni sürümde dialog + `quitAndInstall`.
+- 🔄 **Otomatik Güncelleme (v1.5.0):**
+  - `master` dalına her push'ta GitHub Actions (`.github/workflows/release.yml`) Windows kurulum paketini (`Muse Setup <sürüm>.exe`), `.blockmap` ve `latest.yml` dosyalarını GitHub Releases'e otomatik yükler; sürüm etiketi zaten varsa patch sürümünü otomatik artırır.
+  - Uygulama açılıştan ~4 sn sonra ve her 30 dakikada bir `electron-updater` ile güncellemeyi kontrol eder, arka planda indirir; indirme tamamlanınca ekranın altında **“Yeniden Başlat”** bildirimi çıkar. Ayarlar / Jellyfin penceresinden manuel kontrol de yapılabilir. Uygulamayı kapatmak da güncellemeyi kurar.
 
 - 🎮 **Discord Rich Presence (RPC):**
   - Discord üzerinde ne dinlediğinizi gösterir: Şarkı adı, sanatçı, albüm adı, albüm görseli ve anlık süre sayacı (placeholder ID ise otomatik devre dışı).
@@ -121,7 +122,10 @@ npm run build
 npm run build:vite && npx electron-builder --win --dir
 ```
 
-Derleme tamamlandığında `dist-electron/` içinde `Muse Setup 1.4.1.exe` (NSIS) ve `win-unpacked/Muse.exe` (portable, `icon_v2.ico` ile) hazır olur.
+Derleme tamamlandığında `dist-electron/` içinde `Muse Setup 1.5.0.exe` (NSIS), `latest.yml` ve `win-unpacked/Muse.exe` (portable, `icon_v2.ico` ile) hazır olur.
+
+> **Otomatik yayın:** `master` dalına push yapıldığında GitHub Actions aynı paketi derleyip GitHub Releases'e yayınlar; kurulu uygulamalar bir sonraki kontrolünde güncellemeyi otomatik indirir. Yerel derleme için `npm run build` yeterlidir (yayınlamaz).
+>
 > **Not - Akıllı Uygulama Denetimi:** İmzasız exe SAC tarafından engellenebilir. `Ayarlar → Windows Güvenliği → Akıllı Uygulama Denetimi → Kapalı/Değerlendirme` veya `Özellikler → Engellemeyi kaldır` ile çalıştırın. Kalıcı dağıtım için `OV/EV` sertifika ile `CSC_LINK` ile imzalayın.
 
 ---
@@ -150,7 +154,10 @@ muse/
 │   ├── index.css           # Spotify Dark System & Ambient Glow
 │   ├── App.jsx             # Yönlendirici + mini-player layout + libraryError banner
 │   └── main.jsx            # Auth > Toast > Player provider zinciri
-├── package.json            # v1.4.1, publish github, win.icon, extraResources
+├── .github/
+│   └── workflows/
+│       └── release.yml     # master push -> otomatik build + GitHub Release (latest.yml dahil)
+├── package.json            # v1.5.0, publish github (releaseType: release), NSIS, extraResources
 ├── vite.config.js
 └── README.md
 ```
@@ -159,6 +166,7 @@ muse/
 
 ## 🆕 Yenilikler
 
+- **v1.5.0** - Otomatik GitHub Release CI (`release.yml` + `releaseType: release`), sağlam otomatik güncelleme bildirimi (“Yeniden Başlat”) ve manuel güncelleme kontrolü, albüm kapağı yetkilendirme düzeltmesi (`api_key`), çalma listesi şarkılarının yüklenmesi, sanatçı/albüm gezinme düzeltmeleri, Jellyfin lirik normalizasyonu, Range destekli yerel/çevrimdışı ses akışı, yerel kütüphane sekmesi + arama, mini player düzeni
 - **v1.4.1** - Tray/Window `icon_v2.ico` fix (`extraResources`), `HomeView` yerel klasör Jellyfin ile birlikte görünür
 - **v1.4.0** - `Tray` & `Mini Player (380x200 alwaysOnTop)`, `icon_v2.ico`, yerel + Jellyfin paralel
 - **v1.3.0** - Öneriler deterministik + `useMemo`, offline MIME düzeltmesi, yerel klasör seçimi

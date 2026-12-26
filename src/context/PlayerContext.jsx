@@ -1,6 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Storage } from '../services/storage';
-import { reportPlaybackStart, reportPlaybackProgress, toggleFavorite as apiToggleFavorite, getTrackLyrics } from '../services/jellyfin';
+import {
+  reportPlaybackStart,
+  reportPlaybackProgress,
+  reportPlaybackStopped,
+  toggleFavorite as apiToggleFavorite,
+  getTrackLyrics,
+} from '../services/jellyfin';
 import { useAuth } from './AuthContext';
 import { parseLrc } from '../services/lyrics';
 import { useToast } from './ToastContext';
@@ -30,18 +36,28 @@ export function PlayerProvider({ children }) {
   const [offlineTracks, setOfflineTracks] = useState([]);
   const [downloadingIds, setDownloadingIds] = useState(new Set());
 
-  const audioRef = useRef(new Audio());
+  const audioRef = useRef(null);
+  if (!audioRef.current) {
+    audioRef.current = new Audio();
+  }
   const scrobbleTimerRef = useRef(null);
   // Refs to avoid stale closures in media-key handler
   const queueRef = useRef(queue);
   const queueIndexRef = useRef(queueIndex);
   const isPlayingRef = useRef(isPlaying);
   const currentTrackRef = useRef(currentTrack);
+  const hasStartedRef = useRef(false);
+  const playRequestRef = useRef(0);
 
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
   useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
+
+  // Persist favorites (including merges from server)
+  useEffect(() => {
+    Storage.saveFavorites(favorites);
+  }, [favorites]);
 
   // Load offline tracks
   useEffect(() => {
@@ -62,7 +78,7 @@ export function PlayerProvider({ children }) {
   // Scrobble progress to Jellyfin
   useEffect(() => {
     if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
-    if (isPlaying && isConnected && currentTrack) {
+    if (isPlaying && isConnected && currentTrack && !currentTrack.isLocal) {
       scrobbleTimerRef.current = setInterval(() => {
         reportPlaybackProgress(serverUrl, token, currentTrack.id, audioRef.current.currentTime, false);
       }, 10000);
@@ -87,10 +103,31 @@ export function PlayerProvider({ children }) {
     }
   }, []);
 
+  const clearDiscord = useCallback(() => {
+    if (window.electronAPI?.clearDiscordRPC) {
+      try { window.electronAPI.clearDiscordRPC(); } catch {}
+    }
+  }, []);
+
   const playTrack = useCallback(async (track, newQueue = null, index = 0) => {
     if (!track) return;
+    const audio = audioRef.current;
+    const requestId = ++playRequestRef.current;
+    const prevTrack = currentTrackRef.current;
+
+    // Report the previous track as stopped so Jellyfin scrobble/now-playing stays accurate
+    hasStartedRef.current = false;
+    if (prevTrack && prevTrack.id !== track.id) {
+      try { audio.pause(); } catch {}
+      if (isConnected && !prevTrack.isLocal) {
+        reportPlaybackStopped(serverUrl, token, prevTrack.id, audio.currentTime || 0);
+      }
+    }
+
     setCurrentTrack(track);
     currentTrackRef.current = track;
+    setCurrentTime(0);
+    setDuration(track.duration || 0);
 
     if (newQueue) {
       setQueue(newQueue);
@@ -108,15 +145,37 @@ export function PlayerProvider({ children }) {
       document.documentElement.style.setProperty('--ambient-color', defaultGlow);
     }
 
+    // Lyrics handling - support both string LRC and array
+    if (Array.isArray(track.lyrics) && track.lyrics.length > 0) {
+      setLyrics(parseLrc(track.lyrics));
+    } else if (typeof track.lyrics === 'string') {
+      setLyrics(parseLrc(track.lyrics));
+    } else if (isConnected && !track.isLocal && !String(track.streamUrl || '').startsWith('local-audio://')) {
+      setLyrics([]);
+      getTrackLyrics(serverUrl, token, track.id).then(lrc => {
+        if (currentTrackRef.current?.id !== track.id) return;
+        if (!lrc) setLyrics([]);
+        else if (Array.isArray(lrc)) setLyrics(parseLrc(lrc));
+        else if (typeof lrc === 'string') setLyrics(parseLrc(lrc));
+        else setLyrics([]);
+      }).catch(() => {
+        if (currentTrackRef.current?.id === track.id) setLyrics([]);
+      });
+    } else {
+      setLyrics([]);
+    }
+
     let streamSource = track.streamUrl;
-    if (window.electronAPI?.getOfflineAudioUrl) {
+    const isLocalFile = track.isLocal || String(track.streamUrl || '').startsWith('local-audio://');
+    if (window.electronAPI?.getOfflineAudioUrl && !isLocalFile) {
       try {
         const offlineUrl = await window.electronAPI.getOfflineAudioUrl(track.id);
         if (offlineUrl) streamSource = offlineUrl;
       } catch {}
     }
+    // A newer playTrack call happened while awaiting offline lookup - abort this one
+    if (requestId !== playRequestRef.current) return;
 
-    const audio = audioRef.current;
     // Store current source for fallback handling on error
     audio.dataset.fallbackUrl = track.fallbackUrl || '';
     audio.dataset.streamUrl = track.streamUrl || '';
@@ -136,22 +195,6 @@ export function PlayerProvider({ children }) {
     });
     // Record play history for recommendations
     Storage.pushPlayHistory(track.id);
-
-    // Lyrics handling - support both string LRC and array
-    if (Array.isArray(track.lyrics) && track.lyrics.length > 0) {
-      setLyrics(track.lyrics);
-    } else if (typeof track.lyrics === 'string') {
-      setLyrics(parseLrc(track.lyrics));
-    } else if (isConnected) {
-      getTrackLyrics(serverUrl, token, track.id).then(lrc => {
-        if (!lrc) setLyrics([]);
-        else if (Array.isArray(lrc)) setLyrics(lrc);
-        else if (typeof lrc === 'string') setLyrics(parseLrc(lrc));
-        else setLyrics([]);
-      }).catch(() => setLyrics([]));
-    } else {
-      setLyrics([]);
-    }
   }, [isConnected, serverUrl, token]);
 
   const togglePlay = useCallback(() => {
@@ -161,9 +204,14 @@ export function PlayerProvider({ children }) {
       playTrack(q[0], q, 0);
       return;
     }
+    if (!track) return;
     if (isPlayingRef.current) {
       audioRef.current.pause();
     } else {
+      if (!audioRef.current.src && track.streamUrl) {
+        playTrack(track, q.length > 0 ? q : null, queueIndexRef.current);
+        return;
+      }
       audioRef.current.play().catch(() => {});
     }
   }, [playTrack]);
@@ -191,11 +239,12 @@ export function PlayerProvider({ children }) {
 
   const nextTrack = useCallback(() => {
     const nextIdx = getNextIndex();
-    if (nextIdx === -1) return;
+    if (nextIdx === -1) return false;
     const q = queueRef.current;
     queueIndexRef.current = nextIdx;
     setQueueIndex(nextIdx);
     playTrack(q[nextIdx], q, nextIdx);
+    return true;
   }, [getNextIndex, playTrack]);
 
   const prevTrack = useCallback(() => {
@@ -214,22 +263,37 @@ export function PlayerProvider({ children }) {
         return;
       }
     }
+    if (isShuffle && q.length > 1) {
+      // Pick a random previous track when shuffling
+      let rand;
+      do { rand = Math.floor(Math.random() * q.length); } while (rand === queueIndexRef.current);
+      prevIdx = rand;
+    }
     queueIndexRef.current = prevIdx;
     setQueueIndex(prevIdx);
     playTrack(q[prevIdx], q, prevIdx);
   }, [playTrack, repeatMode, isShuffle]);
 
-  // Media keys - stable subscription with refs
+  // Media keys - stable subscription with latest callbacks
   useEffect(() => {
     if (!window.electronAPI?.onMediaKey) return;
     const unsubscribe = window.electronAPI.onMediaKey((key) => {
       if (key === 'play-pause') togglePlay();
       if (key === 'next') nextTrack();
       if (key === 'prev') prevTrack();
-      if (key === 'stop') audioRef.current.pause();
+      if (key === 'stop') {
+        const audio = audioRef.current;
+        const track = currentTrackRef.current;
+        audio.pause();
+        try { audio.currentTime = 0; } catch {}
+        hasStartedRef.current = false;
+        if (isConnected && track && !track.isLocal) {
+          reportPlaybackStopped(serverUrl, token, track.id, 0);
+        }
+      }
     });
     return unsubscribe;
-  }, [togglePlay, nextTrack, prevTrack]);
+  }, [togglePlay, nextTrack, prevTrack, isConnected, serverUrl, token]);
 
   // Audio listeners
   useEffect(() => {
@@ -239,8 +303,15 @@ export function PlayerProvider({ children }) {
       setIsPlaying(true);
       isPlayingRef.current = true;
       updateDiscord(true);
-      if (isConnected && currentTrackRef.current) {
-        reportPlaybackStart(serverUrl, token, currentTrackRef.current.id);
+      const track = currentTrackRef.current;
+      if (isConnected && track && !track.isLocal) {
+        if (!hasStartedRef.current) {
+          hasStartedRef.current = true;
+          reportPlaybackStart(serverUrl, token, track.id);
+        } else {
+          // Resumed from pause
+          reportPlaybackProgress(serverUrl, token, track.id, audio.currentTime, false);
+        }
       }
     };
 
@@ -248,14 +319,25 @@ export function PlayerProvider({ children }) {
       setIsPlaying(false);
       isPlayingRef.current = false;
       updateDiscord(false);
-      if (isConnected && currentTrackRef.current) {
-        reportPlaybackProgress(serverUrl, token, currentTrackRef.current.id, audio.currentTime, true);
+      const track = currentTrackRef.current;
+      if (hasStartedRef.current && isConnected && track && !track.isLocal) {
+        reportPlaybackProgress(serverUrl, token, track.id, audio.currentTime, true);
       }
     };
 
     const onTimeUpdate = () => {
       setCurrentTime(audio.currentTime);
-      setDuration(audio.duration || currentTrackRef.current?.duration || 0);
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      } else {
+        setDuration(currentTrackRef.current?.duration || 0);
+      }
+    };
+
+    const onDurationChange = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
     };
 
     const onEnded = () => {
@@ -263,7 +345,18 @@ export function PlayerProvider({ children }) {
         audio.currentTime = 0;
         audio.play().catch(() => {});
       } else {
-        nextTrack();
+        const playedNext = nextTrack();
+        if (!playedNext) {
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+          updateDiscord(false);
+          clearDiscord();
+          const track = currentTrackRef.current;
+          if (isConnected && track && !track.isLocal) {
+            reportPlaybackStopped(serverUrl, token, track.id, track.duration || audio.duration || 0);
+          }
+          hasStartedRef.current = false;
+        }
       }
     };
 
@@ -292,6 +385,8 @@ export function PlayerProvider({ children }) {
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('durationchange', onDurationChange);
+    audio.addEventListener('loadedmetadata', onDurationChange);
     audio.addEventListener('ended', onEnded);
     audio.addEventListener('error', onError);
 
@@ -299,13 +394,16 @@ export function PlayerProvider({ children }) {
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('durationchange', onDurationChange);
+      audio.removeEventListener('loadedmetadata', onDurationChange);
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [repeatMode, isConnected, serverUrl, token, updateDiscord, nextTrack]);
+  }, [repeatMode, isConnected, serverUrl, token, updateDiscord, clearDiscord, nextTrack]);
 
   const seek = (timeInSeconds) => {
     const clamped = Math.max(0, Math.min(timeInSeconds, audioRef.current.duration || timeInSeconds));
+    if (!Number.isFinite(clamped)) return;
     audioRef.current.currentTime = clamped;
     setCurrentTime(clamped);
     updateDiscord(isPlayingRef.current);
@@ -341,6 +439,14 @@ export function PlayerProvider({ children }) {
     Storage.setRepeat(nextMode);
   };
 
+  const mergeFavorites = useCallback((ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    setFavorites(prev => {
+      const merged = Array.from(new Set([...prev, ...ids.filter(Boolean)]));
+      return merged.length === prev.length ? prev : merged;
+    });
+  }, []);
+
   const toggleFavorite = async (track) => {
     if (!track?.id) return;
     const isFav = favorites.includes(track.id);
@@ -349,14 +455,18 @@ export function PlayerProvider({ children }) {
     Storage.saveFavorites(newFavs);
     showToast(isFav ? 'Beğenilenlerden çıkarıldı' : '♥ Beğenilenlere eklendi', isFav ? 'info' : 'success');
 
-    if (isConnected) {
+    if (isConnected && !track.isLocal) {
       apiToggleFavorite(serverUrl, token, userId, track.id, !isFav).catch(() => {});
     }
   };
 
   const downloadTrack = async (track) => {
     if (!track?.id || !track?.streamUrl) {
-      alert('İndirilecek parça bilgisi eksik.');
+      showToast('İndirilecek parça bilgisi eksik.', 'error');
+      return;
+    }
+    if (track.isLocal || String(track.streamUrl).startsWith('local-audio://')) {
+      showToast('Yerel klasördeki parçalar zaten bilgisayarında.', 'info');
       return;
     }
     if (!window.electronAPI?.downloadTrack) {
@@ -380,13 +490,14 @@ export function PlayerProvider({ children }) {
       const res = await window.electronAPI.downloadTrack(track);
       if (res.success) {
         setOfflineTracks(prev => [...prev.filter(t => t.id !== track.id), res.track]);
+        showToast('♥ Çevrimdışı indirildi', 'success');
       } else {
         console.error('Download failed:', res.error);
-        alert(`İndirme başarısız: ${res.error}`);
+        showToast(`İndirme başarısız: ${res.error}`, 'error');
       }
     } catch (err) {
       console.error('Download error:', err);
-      alert(`İndirme hatası: ${err.message}`);
+      showToast(`İndirme hatası: ${err.message}`, 'error');
     } finally {
       setDownloadingIds(prev => {
         const next = new Set(prev);
@@ -401,8 +512,9 @@ export function PlayerProvider({ children }) {
     const res = await window.electronAPI.deleteOfflineTrack(trackId);
     if (res.success) {
       setOfflineTracks(prev => prev.filter(t => t.id !== trackId));
+      showToast('İndirilen parça silindi', 'info');
     } else {
-      alert(`Silme başarısız: ${res.error}`);
+      showToast(`Silme başarısız: ${res.error}`, 'error');
     }
   };
 
@@ -436,6 +548,7 @@ export function PlayerProvider({ children }) {
         toggleShuffle,
         toggleRepeat,
         toggleFavorite,
+        mergeFavorites,
         setShowLyrics,
         setShowQueue,
         downloadTrack,

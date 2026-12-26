@@ -1,27 +1,23 @@
 import React, { useState } from 'react';
-import { Home, Search, Library, Plus, Heart, Download, Music, Disc, User } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { Home, Search, Library, Heart, Download } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 
-export default function Sidebar({ currentView, setCurrentView, selectedItem, setSelectedItem, libraryData }) {
-  const [filterTag, setFilterTag] = useState('all'); // 'all' | 'playlists' | 'artists' | 'albums' | 'downloaded'
-  const { isConnected } = useAuth();
+export default function Sidebar({ currentView, onNavigate, onSelectAlbum, onSelectArtist, onSelectPlaylist, selectedItem, libraryData }) {
+  const [filterTag, setFilterTag] = useState('all'); // 'all' | 'playlists' | 'artists' | 'albums'
   const { offlineTracks } = usePlayer();
 
   const handleNav = (view) => {
-    setCurrentView(view);
-    setSelectedItem(null);
+    onNavigate(view);
   };
 
   const handleItemClick = (type, item) => {
-    setSelectedItem({ type, data: item });
-    if (type === 'album') setCurrentView('album');
-    else if (type === 'artist') setCurrentView('artist');
-    else if (type === 'playlist') setCurrentView('playlist');
+    if (type === 'album') onSelectAlbum(item);
+    else if (type === 'artist') onSelectArtist(item);
+    else if (type === 'playlist') onSelectPlaylist(item);
   };
 
   const filteredItems = () => {
-    let items = [];
+    const items = [];
     if (filterTag === 'all' || filterTag === 'playlists') {
       (libraryData.playlists || []).forEach(p => items.push({ ...p, itemType: 'playlist' }));
     }
@@ -30,14 +26,6 @@ export default function Sidebar({ currentView, setCurrentView, selectedItem, set
     }
     if (filterTag === 'all' || filterTag === 'albums') {
       (libraryData.albums || []).forEach(a => items.push({ ...a, itemType: 'album' }));
-    }
-    if (filterTag === 'downloaded') {
-      return [{
-        id: 'downloaded-list',
-        name: 'İndirilen Şarkılar',
-        itemType: 'downloaded',
-        trackCount: offlineTracks.length,
-      }];
     }
     return items;
   };
@@ -134,10 +122,7 @@ export default function Sidebar({ currentView, setCurrentView, selectedItem, set
             <div
               key={`${item.itemType}-${item.id}`}
               className={`library-item ${selectedItem?.data?.id === item.id ? 'active' : ''}`}
-              onClick={() => {
-                if (item.itemType === 'downloaded') handleNav('offline');
-                else handleItemClick(item.itemType, item);
-              }}
+              onClick={() => handleItemClick(item.itemType, item)}
             >
               <img
                 src={item.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100'}

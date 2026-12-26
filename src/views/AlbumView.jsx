@@ -3,13 +3,18 @@ import { Play, Pause } from 'lucide-react';
 import TrackTable from '../components/TrackTable';
 import { usePlayer } from '../context/PlayerContext';
 
-export default function AlbumView({ album, libraryData, onSelectArtist }) {
+const norm = (v) => String(v ?? '').trim().toLocaleLowerCase('tr-TR');
+
+export default function AlbumView({ album, libraryData, localTracks = [], onSelectArtist }) {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
 
   if (!album) return null;
 
-  const albumTracks = (libraryData.tracks || []).filter(
-    t => t.albumId === album.id || t.album?.toLocaleLowerCase('tr-TR') === album.name?.toLocaleLowerCase('tr-TR')
+  const albumName = norm(album.name);
+  const combinedTracks = [...(libraryData.tracks || []), ...localTracks];
+
+  const albumTracks = combinedTracks.filter(
+    t => (album.id && t.albumId === album.id) || (albumName && norm(t.album) === albumName)
   );
 
   const totalDurationSec = albumTracks.reduce((acc, t) => acc + (t.duration || 0), 0);
@@ -39,8 +44,10 @@ export default function AlbumView({ album, libraryData, onSelectArtist }) {
           <h1 className="detail-title">{album.name}</h1>
           <div className="detail-meta">
             <span
-              style={{ fontWeight: 700, cursor: 'pointer' }}
-              onClick={() => onSelectArtist(album.artistId || album.artist)}
+              style={{ fontWeight: 700, cursor: album.artistId || album.artist ? 'pointer' : 'default' }}
+              onClick={() => {
+                if (album.artistId || album.artist) onSelectArtist(album.artistId || album.artist);
+              }}
             >
               {album.artist}
             </span>

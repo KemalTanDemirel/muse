@@ -58,6 +58,7 @@ export default function TrackTable({ tracks = [], showCover = true, showAlbum = 
           const isFav = favorites.includes(track.id);
           const isDownloaded = offlineTracks.some(t => t.id === track.id);
           const isDownloading = downloadingIds.has(track.id);
+          const isLocalTrack = track.isLocal || String(track.streamUrl || '').startsWith('local-audio://');
 
           return (
             <tr
@@ -111,22 +112,24 @@ export default function TrackTable({ tracks = [], showCover = true, showAlbum = 
               )}
 
               <td className="center" onClick={(e) => e.stopPropagation()}>
-                <button
-                  className="action-icon-btn"
-                  onClick={() => {
-                    if (isDownloaded) deleteOffline(track.id);
-                    else downloadTrack(track);
-                  }}
-                  title={isDownloaded ? "İndirildi" : "Çevrimdışı İndir"}
-                >
-                  {isDownloading ? (
-                    <Loader2 size={16} className="spin" />
-                  ) : isDownloaded ? (
-                    <Check size={16} color="#1ed760" />
-                  ) : (
-                    <Download size={16} />
-                  )}
-                </button>
+                {!isLocalTrack && (
+                  <button
+                    className="action-icon-btn"
+                    onClick={() => {
+                      if (isDownloaded) deleteOffline(track.id);
+                      else downloadTrack(track);
+                    }}
+                    title={isDownloaded ? "İndirildi" : "Çevrimdışı İndir"}
+                  >
+                    {isDownloading ? (
+                      <Loader2 size={16} className="spin" />
+                    ) : isDownloaded ? (
+                      <Check size={16} color="#1ed760" />
+                    ) : (
+                      <Download size={16} />
+                    )}
+                  </button>
+                )}
               </td>
 
               <td className="right">

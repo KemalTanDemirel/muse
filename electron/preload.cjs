@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   scanLocalFolder: (p) => ipcRenderer.invoke('local-scan', p),
 
   // Auto-updater
+  getAppVersion: () => ipcRenderer.invoke('app-get-version'),
+  getUpdateState: () => ipcRenderer.invoke('update-get-state'),
   checkForUpdate: () => ipcRenderer.invoke('update-check'),
   installUpdate: () => ipcRenderer.send('update-install'),
   onUpdateStatus: (callback) => {

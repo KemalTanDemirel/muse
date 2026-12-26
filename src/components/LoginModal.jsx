@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Server, X, Check, AlertCircle, Loader2, LogOut, Wifi } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Server, X, AlertCircle, Loader2, LogOut, Wifi, FolderOpen } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { pingServer } from '../services/jellyfin';
+import { UpdateCheckRow } from './UpdateStatus';
 
 export default function LoginModal() {
   const {
@@ -21,6 +22,14 @@ export default function LoginModal() {
   const [error, setError] = useState('');
   const [pingState, setPingState] = useState(null); // null | 'loading' | 'ok' | 'fail'
   const [pingInfo, setPingInfo] = useState('');
+
+  useEffect(() => {
+    if (isLoginModalOpen) {
+      setServerUrl(currentServer || 'http://localhost:8096');
+      setUsername(currentUser || '');
+      setError('');
+    }
+  }, [isLoginModalOpen, currentServer, currentUser]);
 
   const handleTestServer = async () => {
     if (!serverUrl.trim()) { setError('Sunucu adresi girin.'); return; }
@@ -47,19 +56,17 @@ export default function LoginModal() {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => isConnected && setIsLoginModalOpen(false)}>
+    <div className="modal-backdrop" onClick={() => setIsLoginModalOpen(false)}>
       <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        {isConnected && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              className="nav-history-btn"
-              onClick={() => setIsLoginModalOpen(false)}
-              title="Kapat"
-            >
-              <X size={18} />
-            </button>
-          </div>
-        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            className="nav-history-btn"
+            onClick={() => setIsLoginModalOpen(false)}
+            title="Kapat"
+          >
+            <X size={18} />
+          </button>
+        </div>
 
         <div style={{ textAlign: 'center', marginBottom: '16px' }}>
           <div
@@ -188,8 +195,21 @@ export default function LoginModal() {
                 'Jellyfin Sunucusuna Bağlan'
               )}
             </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setIsLoginModalOpen(false)}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', marginTop: '12px' }}
+            >
+              <FolderOpen size={15} />
+              <span>Jellyfin olmadan devam et (Yerel Klasör)</span>
+            </button>
           </form>
         )}
+
+        <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+          <UpdateCheckRow />
+        </div>
       </div>
     </div>
   );

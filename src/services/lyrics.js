@@ -33,6 +33,12 @@ export function parseLrc(lrcText) {
     }
   }
 
+  if (result.length === 0) {
+    // Plain (non-timestamped) lyrics: show every line, unsynchronized
+    const plain = lrcText.split('\n').map(l => l.trim()).filter(Boolean);
+    return plain.map(text => ({ time: 0, text }));
+  }
+
   return result.sort((a, b) => a.time - b.time);
 }
 
