@@ -1,7 +1,7 @@
 {
   "name": "muse-desktop",
-  "version": "1.5.0",
-  "description": "Spotify-like Desktop Music Player for Jellyfin with Discord RPC & Offline Mode",
+  "version": "1.6.0",
+  "description": "Spotify-like Desktop Music Player for Jellyfin & local music libraries (tags, artwork, playlists, EQ, lyrics, stats)",
   "main": "electron/main.cjs",
   "author": "Personal",
   "license": "MIT",
@@ -19,7 +19,9 @@
     "discord-rpc": "^4.0.1",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.9",
+    "ffmpeg-static": "^5.3.0",
     "lucide-react": "^1.16.0",
+    "music-metadata": "^13.8.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -41,6 +43,28 @@
     "files": [
       "dist/**/*",
       "electron/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "fileAssociations": [
+      { "ext": "mp3", "name": "MP3 Audio", "description": "MP3 Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "flac", "name": "FLAC Audio", "description": "FLAC Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "wav", "name": "WAV Audio", "description": "WAV Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "ogg", "name": "OGG Audio", "description": "OGG Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "opus", "name": "Opus Audio", "description": "Opus Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "m4a", "name": "M4A Audio", "description": "M4A Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "aac", "name": "AAC Audio", "description": "AAC Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "wma", "name": "WMA Audio", "description": "WMA Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "ape", "name": "APE Audio", "description": "Monkey's Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "aiff", "name": "AIFF Audio", "description": "AIFF Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "aif", "name": "AIFF Audio", "description": "AIFF Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "wv", "name": "WavPack Audio", "description": "WavPack Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "mka", "name": "MKA Audio", "description": "Matroska Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "m4b", "name": "M4B Audiobook", "description": "M4B Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "dsf", "name": "DSF Audio", "description": "DSD Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "dff", "name": "DFF Audio", "description": "DSD Audio File", "role": "Viewer", "icon": "icon_v2.ico" },
+      { "ext": "cue", "name": "CUE Sheet", "description": "CD Image CUE Sheet", "role": "Viewer", "icon": "icon_v2.ico" }
     ],
     "extraResources": [
       {

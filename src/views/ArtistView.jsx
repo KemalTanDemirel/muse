@@ -1,51 +1,78 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Play, Pause, CheckCircle2 } from 'lucide-react';
 import TrackTable from '../components/TrackTable';
 import AlbumCard from '../components/AlbumCard';
 import { usePlayer } from '../context/PlayerContext';
+import { useSettings } from '../context/SettingsContext';
+import { hashString } from '../services/trackUtils';
+import { normalizeText } from '../services/search';
 
-const norm = (v) => String(v ?? '').trim().toLocaleLowerCase('tr-TR');
-const splitNames = (value) => String(value ?? '').split(',').map(norm).filter(Boolean);
+const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500';
+const collator = new Intl.Collator('tr-TR', { numeric: true, sensitivity: 'base' });
+
+const splitNames = (value) => String(value ?? '').split(',').map(s => normalizeText(s)).filter(Boolean);
 
 export default function ArtistView({ artist, libraryData, localTracks = [], onSelectAlbum }) {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
+  const { t } = useSettings();
+
+  const artistNameNorm = normalizeText(artist?.name || '');
+
+  const artistTracks = useMemo(() => {
+    if (!artist) return [];
+    const combined = [...(libraryData?.tracks || []), ...localTracks];
+    const seen = new Set();
+    const matched = combined.filter(tr => {
+      if (!tr || seen.has(tr.id)) return false;
+      const ok = (artist.id && tr.artistId === artist.id) || splitNames(tr.artist).includes(artistNameNorm);
+      if (ok) seen.add(tr.id);
+      return ok;
+    });
+    return matched.sort((a, b) =>
+      collator.compare(a.album || '', b.album || '')
+      || (Number(a.discNumber) || 1) - (Number(b.discNumber) || 1)
+      || (Number(a.trackNumber) || 0) - (Number(b.trackNumber) || 0)
+      || collator.compare(a.title || '', b.title || '')
+    );
+  }, [artist, libraryData?.tracks, localTracks, artistNameNorm]);
+
+  const artistAlbums = useMemo(() => {
+    if (!artist) return [];
+    const allAlbums = libraryData?.albums || [];
+    const matched = allAlbums.filter(a => {
+      if (!a) return false;
+      if (artist.id && a.artistId && a.artistId === artist.id) return true;
+      return splitNames(a.artist).includes(artistNameNorm);
+    });
+    const seen = new Set(matched.map(a => `${normalizeText(a.name)}|${normalizeText(a.artist || '')}`));
+    // Fallback: derive albums from this artist's tracks if not already listed
+    const extra = [];
+    for (const tr of artistTracks) {
+      const albumName = (tr.album || '').trim();
+      if (!albumName) continue;
+      const albumArtist = (tr.albumArtist || tr.artist || artist.name || '').trim();
+      const key = `${normalizeText(albumName)}|${normalizeText(albumArtist)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      extra.push({
+        id: tr.albumId || `local-album-${hashString(key)}`,
+        name: albumName,
+        artist: albumArtist || artist.name,
+        artistId: tr.artistId || '',
+        year: tr.year || '',
+        imageUrl: tr.imageUrl || null,
+        trackCount: 0,
+        isLocal: !!tr.isLocal,
+      });
+    }
+    return [...matched, ...extra].sort((a, b) =>
+      (Number(b.year) || 0) - (Number(a.year) || 0) || collator.compare(a.name || '', b.name || '')
+    );
+  }, [artist, libraryData?.albums, artistTracks, artistNameNorm]);
 
   if (!artist) return null;
 
-  const artistName = norm(artist.name);
-
-  const matchesArtist = (nameValue) => splitNames(nameValue).includes(artistName);
-
-  const combinedTracks = [...(libraryData.tracks || []), ...localTracks];
-
-  const artistTracks = combinedTracks.filter(
-    t => (artist.id && t.artistId === artist.id) || matchesArtist(t.artist)
-  );
-
-  const libraryAlbums = (libraryData.albums || []).filter(
-    a => (artist.id && a.artistId === artist.id) || matchesArtist(a.artist)
-  );
-
-  // Derive pseudo-albums from local tracks when the artist has no Jellyfin albums
-  const seenAlbums = new Set(libraryAlbums.map(a => norm(a.name)));
-  const localAlbums = [];
-  for (const t of localTracks) {
-    if (!matchesArtist(t.artist)) continue;
-    const albumName = t.album || 'Yerel Albüm';
-    const key = norm(albumName);
-    if (seenAlbums.has(key)) continue;
-    seenAlbums.add(key);
-    localAlbums.push({
-      id: null,
-      name: albumName,
-      artist: artist.name,
-      year: '',
-      imageUrl: t.imageUrl || null,
-    });
-  }
-  const artistAlbums = [...libraryAlbums, ...localAlbums];
-
-  const isArtistPlaying = isPlaying && artistTracks.some(t => t.id === currentTrack?.id);
+  const isArtistPlaying = isPlaying && artistTracks.some(tr => tr.id === currentTrack?.id);
 
   const handlePlayArtist = () => {
     if (artistTracks.length === 0) return;
@@ -60,25 +87,23 @@ export default function ArtistView({ artist, libraryData, localTracks = [], onSe
     <div className="view-content">
       <div className="detail-header">
         <img
-          src={artist.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500'}
+          src={artist.imageUrl || DEFAULT_COVER}
           alt={artist.name}
           className="detail-cover artist"
         />
         <div className="detail-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#1ed760', fontSize: '13px', fontWeight: 600 }}>
-            <CheckCircle2 size={16} fill="#1ed760" color="#000" />
-            <span>Sanatçı</span>
+          <div className="detail-artist-badge">
+            <CheckCircle2 size={16} fill="currentColor" color="#000" />
+            <span>{t('detail.artist')}</span>
           </div>
           <h1 className="detail-title">{artist.name}</h1>
           <div className="detail-meta">
-            <span>{artistTracks.length} şarkı</span>
+            <span>{t('detail.tracksCount', { count: artistTracks.length })}</span>
             <span className="dot">•</span>
-            <span>{artistAlbums.length} albüm</span>
+            <span>{artistAlbums.length} {t('stats.album')}</span>
           </div>
           {artist.overview && (
-            <p style={{ fontSize: '13px', color: '#a7a7a7', maxWidth: '600px', marginTop: '4px', lineHeight: '1.4' }}>
-              {artist.overview}
-            </p>
+            <p className="detail-overview">{artist.overview}</p>
           )}
         </div>
       </div>
@@ -87,7 +112,8 @@ export default function ArtistView({ artist, libraryData, localTracks = [], onSe
         <button
           className="action-play-btn"
           onClick={handlePlayArtist}
-          title={isArtistPlaying ? "Duraklat" : "Sanatçıyı Çal"}
+          disabled={artistTracks.length === 0}
+          title={isArtistPlaying ? t('common.pause') : t('detail.playArtist')}
         >
           {isArtistPlaying ? (
             <Pause size={26} fill="#000" />
@@ -98,26 +124,36 @@ export default function ArtistView({ artist, libraryData, localTracks = [], onSe
       </div>
 
       <div>
-        <h2 className="section-title" style={{ marginBottom: '16px' }}>Şarkılar</h2>
-        <TrackTable
-          tracks={artistTracks}
-          showCover={true}
-          showAlbum={true}
-          onSelectAlbum={onSelectAlbum}
-        />
+        <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('search.tracks')}</h2>
+        {artistTracks.length > 0 ? (
+          <TrackTable
+            tracks={artistTracks}
+            showCover={true}
+            showAlbum={true}
+            onSelectAlbum={onSelectAlbum}
+          />
+        ) : (
+          <div className="empty-panel">
+            <div className="empty-panel-title">{t('track.noTracks')}</div>
+          </div>
+        )}
       </div>
 
       {artistAlbums.length > 0 && (
         <div style={{ marginTop: '24px' }}>
-          <h2 className="section-title" style={{ marginBottom: '16px' }}>Diskografi</h2>
+          <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('detail.discography')}</h2>
           <div className="cards-grid">
             {artistAlbums.map(album => (
               <AlbumCard
-                key={album.id || `local-${album.name}`}
+                key={album.id || `${album.name}-${album.artist}`}
                 album={album}
-                onClick={() => onSelectAlbum(album)}
+                onClick={() => onSelectAlbum?.(album)}
                 onPlay={() => {
-                  const aTracks = artistTracks.filter(t => (album.id && t.albumId === album.id) || norm(t.album) === norm(album.name));
+                  const aTracks = artistTracks.filter(tr =>
+                    (album.id && tr.albumId === album.id)
+                    || (normalizeText(tr.album) === normalizeText(album.name)
+                      && (!album.artist || normalizeText(tr.albumArtist || tr.artist) === normalizeText(album.artist)))
+                  );
                   if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
                 }}
               />

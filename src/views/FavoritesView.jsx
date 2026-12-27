@@ -2,22 +2,24 @@ import React, { useMemo } from 'react';
 import { Play, Pause, Heart } from 'lucide-react';
 import TrackTable from '../components/TrackTable';
 import { usePlayer } from '../context/PlayerContext';
+import { useSettings } from '../context/SettingsContext';
 
 export default function FavoritesView({ libraryData, localTracks = [], onSelectArtist, onSelectAlbum }) {
   const { currentTrack, isPlaying, playTrack, togglePlay, favorites, offlineTracks } = usePlayer();
+  const { t } = useSettings();
 
   const favoriteTracks = useMemo(() => {
     const seen = new Set();
     const result = [];
-    for (const t of [...(libraryData.tracks || []), ...offlineTracks, ...localTracks]) {
-      if (!t?.id || seen.has(t.id) || !favorites.includes(t.id)) continue;
-      seen.add(t.id);
-      result.push(t);
+    for (const tr of [...(libraryData.tracks || []), ...offlineTracks, ...localTracks]) {
+      if (!tr?.id || seen.has(tr.id) || !favorites.includes(tr.id)) continue;
+      seen.add(tr.id);
+      result.push(tr);
     }
     return result;
   }, [libraryData.tracks, offlineTracks, localTracks, favorites]);
 
-  const isFavoritesPlaying = isPlaying && favoriteTracks.some(t => t.id === currentTrack?.id);
+  const isFavoritesPlaying = isPlaying && favoriteTracks.some(tr => tr.id === currentTrack?.id);
 
   const handlePlayFavorites = () => {
     if (favoriteTracks.length === 0) return;
@@ -31,28 +33,17 @@ export default function FavoritesView({ libraryData, localTracks = [], onSelectA
   return (
     <div className="view-content">
       <div className="detail-header">
-        <div
-          style={{
-            width: '220px',
-            height: '220px',
-            borderRadius: '4px',
-            background: 'linear-gradient(135deg, #450af5 0%, #8e8ee5 50%, #c4efd9 100%)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 16px 36px rgba(0, 0, 0, 0.7)',
-            flexShrink: 0,
-          }}
-        >
+        <div className="detail-cover favorites-cover">
           <Heart size={80} fill="#fff" color="#fff" />
         </div>
         <div className="detail-info">
-          <span className="detail-type">Çalma Listesi</span>
-          <h1 className="detail-title">Beğenilen Şarkılar</h1>
+          <span className="detail-type">{t('smart.subtitle')}</span>
+          <h1 className="detail-title">{t('smart.liked')}</h1>
+          <p className="detail-overview">{t('smart.likedDesc')}</p>
           <div className="detail-meta">
             <span>Muse</span>
             <span className="dot">•</span>
-            <span>{favoriteTracks.length} şarkı</span>
+            <span>{t('detail.tracksCount', { count: favoriteTracks.length })}</span>
           </div>
         </div>
       </div>
@@ -61,7 +52,8 @@ export default function FavoritesView({ libraryData, localTracks = [], onSelectA
         <button
           className="action-play-btn"
           onClick={handlePlayFavorites}
-          title={isFavoritesPlaying ? "Duraklat" : "Beğenilenleri Çal"}
+          disabled={favoriteTracks.length === 0}
+          title={isFavoritesPlaying ? t('common.pause') : t('detail.playFavorites')}
         >
           {isFavoritesPlaying ? (
             <Pause size={26} fill="#000" />
@@ -71,13 +63,20 @@ export default function FavoritesView({ libraryData, localTracks = [], onSelectA
         </button>
       </div>
 
-      <TrackTable
-        tracks={favoriteTracks}
-        showCover={true}
-        showAlbum={true}
-        onSelectArtist={onSelectArtist}
-        onSelectAlbum={onSelectAlbum}
-      />
+      {favoriteTracks.length > 0 ? (
+        <TrackTable
+          tracks={favoriteTracks}
+          showCover={true}
+          showAlbum={true}
+          onSelectArtist={onSelectArtist}
+          onSelectAlbum={onSelectAlbum}
+        />
+      ) : (
+        <div className="empty-panel">
+          <Heart size={38} style={{ opacity: 0.35 }} />
+          <div className="empty-panel-title">{t('track.noTracks')}</div>
+        </div>
+      )}
     </div>
   );
 }

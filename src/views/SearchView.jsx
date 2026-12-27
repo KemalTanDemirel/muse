@@ -1,51 +1,61 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search as SearchIcon, Loader2 } from 'lucide-react';
+import { Search as SearchIcon, Loader2, Clock, Play } from 'lucide-react';
 import TrackTable from '../components/TrackTable';
 import AlbumCard from '../components/AlbumCard';
 import ArtistCard from '../components/ArtistCard';
 import { usePlayer } from '../context/PlayerContext';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
 import { getArtists, getAlbums, getTracks } from '../services/jellyfin';
+import { Storage } from '../services/storage';
+import {
+  searchTracks, albumSearchScore, artistSearchScore, normalizeText
+} from '../services/search';
 
-const norm = (v) => String(v ?? '').toLocaleLowerCase('tr-TR');
+const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=200';
 
-function matchesTrack(t, q) {
-  if (!q) return true;
-  return norm(t.title).includes(q) || norm(t.artist).includes(q) || norm(t.album).includes(q);
+function dedupeBy(list, keyFn) {
+  const seen = new Set();
+  const out = [];
+  for (const item of list || []) {
+    if (!item) continue;
+    const key = keyFn(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
 }
 
-function matchesAlbum(a, q) {
-  if (!q) return true;
-  return norm(a.name).includes(q) || norm(a.artist).includes(q);
-}
-
-function matchesArtist(a, q) {
-  if (!q) return true;
-  return norm(a.name).includes(q);
-}
-
-export default function SearchView({ searchQuery, libraryData, localTracks = [], onSelectAlbum, onSelectArtist }) {
+export default function SearchView({ searchQuery, setSearchQuery, libraryData, localTracks = [], onSelectAlbum, onSelectArtist }) {
   const [filterType, setFilterType] = useState('all');
+  const [history, setHistory] = useState(() => Storage.getSearchHistory());
   const { playTrack } = usePlayer();
   const { isConnected, serverUrl, token, userId } = useAuth();
+  const { t } = useSettings();
 
   const [serverResults, setServerResults] = useState(null);
   const [isSearching, setIsSearching] = useState(false);
   const [serverFailed, setServerFailed] = useState(false);
   const debounceRef = useRef(null);
+  const historyTimerRef = useRef(null);
   const searchIdRef = useRef(0);
 
   const query = (searchQuery || '').trim();
-  const queryLower = norm(query);
 
-  // Server-side search when connected, fallback to client filter otherwise
+  // Reset filter tab when the query changes drastically
+  useEffect(() => {
+    setHistory(Storage.getSearchHistory());
+  }, [query]);
+
+  // Server-side search when connected, merged with local fuzzy results
   useEffect(() => {
     const searchId = ++searchIdRef.current;
     if (!query || !isConnected || !serverUrl || !token || !userId) {
       setServerResults(null);
       setServerFailed(false);
       setIsSearching(false);
-      return;
+      return undefined;
     }
     if (debounceRef.current) clearTimeout(debounceRef.current);
     setIsSearching(true);
@@ -57,48 +67,76 @@ export default function SearchView({ searchQuery, libraryData, localTracks = [],
           getAlbums(serverUrl, token, userId, '', '', query, 50),
           getArtists(serverUrl, token, userId, '', query, 50),
         ]);
-        // Ignore stale/out-of-order responses
         if (searchId !== searchIdRef.current) return;
         setServerResults({ tracks, albums, artists });
         setServerFailed(false);
       } catch {
         if (searchId !== searchIdRef.current) return;
-        // All server requests failed - fall back to client-side filtering
         setServerResults(null);
         setServerFailed(true);
       } finally {
         if (searchId === searchIdRef.current) setIsSearching(false);
       }
-    }, 350);
+    }, 320);
     return () => clearTimeout(debounceRef.current);
   }, [query, isConnected, serverUrl, token, userId]);
 
-  const libraryTracks = libraryData.tracks || [];
-  const localMatches = useMemo(
-    () => localTracks.filter(t => matchesTrack(t, queryLower)),
-    [localTracks, queryLower]
+  // Save search history after the user stops typing
+  useEffect(() => {
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    if (query.length < 2) return undefined;
+    historyTimerRef.current = setTimeout(() => {
+      Storage.pushSearchHistory(query);
+      setHistory(Storage.getSearchHistory());
+    }, 900);
+    return () => clearTimeout(historyTimerRef.current);
+  }, [query]);
+
+  const serverTracks = libraryData.tracks || [];
+  const allTracks = useMemo(() => dedupeBy([...serverTracks, ...localTracks], tr => tr.id), [serverTracks, localTracks]);
+
+  const localTrackMatches = useMemo(
+    () => (query ? searchTracks(allTracks, query) : []),
+    [allTracks, query]
   );
 
-  // Use server results if available, otherwise client-side filter (offline / no query / server failure)
+  const localAlbumMatches = useMemo(() => {
+    if (!query) return [];
+    const collator = new Intl.Collator('tr-TR', { numeric: true, sensitivity: 'base' });
+    return (libraryData.albums || [])
+      .map(a => ({ a, score: albumSearchScore(a, query) }))
+      .filter(x => x.score > 0)
+      .sort((x, y) => y.score - x.score || collator.compare(x.a.name || '', y.a.name || ''))
+      .map(x => x.a);
+  }, [libraryData.albums, query]);
+
+  const localArtistMatches = useMemo(() => {
+    if (!query) return [];
+    const collator = new Intl.Collator('tr-TR', { numeric: true, sensitivity: 'base' });
+    return (libraryData.artists || [])
+      .map(a => ({ a, score: artistSearchScore(a, query) }))
+      .filter(x => x.score > 0)
+      .sort((x, y) => y.score - x.score || collator.compare(x.a.name || '', y.a.name || ''))
+      .map(x => x.a);
+  }, [libraryData.artists, query]);
+
   let tracks;
   let albums;
   let artists;
   if (serverResults) {
-    // Merge matching local tracks into server results (dedupe by id)
-    const seen = new Set(serverResults.tracks.map(t => t.id));
-    tracks = [...serverResults.tracks, ...localMatches.filter(t => !seen.has(t.id))];
-    albums = serverResults.albums;
-    artists = serverResults.artists;
+    tracks = dedupeBy([...localTrackMatches, ...serverResults.tracks], tr => tr.id);
+    albums = dedupeBy(
+      [...localAlbumMatches, ...serverResults.albums],
+      a => a.id || `${normalizeText(a.name)}|${normalizeText(a.artist || '')}`
+    );
+    artists = dedupeBy(
+      [...localArtistMatches, ...serverResults.artists],
+      a => a.id || normalizeText(a.name)
+    );
   } else {
-    const seen = new Set();
-    tracks = [];
-    for (const t of [...localMatches, ...libraryTracks.filter(t => matchesTrack(t, queryLower))]) {
-      if (!t?.id || seen.has(t.id)) continue;
-      seen.add(t.id);
-      tracks.push(t);
-    }
-    albums = (libraryData.albums || []).filter(a => matchesAlbum(a, queryLower));
-    artists = (libraryData.artists || []).filter(a => matchesArtist(a, queryLower));
+    tracks = localTrackMatches;
+    albums = localAlbumMatches;
+    artists = localArtistMatches;
   }
 
   const topResult = tracks[0]
@@ -109,87 +147,147 @@ export default function SearchView({ searchQuery, libraryData, localTracks = [],
         ? { type: 'artist', item: artists[0] }
         : null;
 
-  const allTracksForAlbum = [...libraryTracks, ...localTracks];
+  const handlePickHistory = (item) => {
+    setSearchQuery(item);
+  };
+
+  const handleClearHistory = () => {
+    Storage.clearSearchHistory();
+    setHistory([]);
+  };
 
   return (
     <div className="view-content">
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-        <button className={`tag-btn ${filterType === 'all' ? 'active' : ''}`} onClick={() => setFilterType('all')}>Tümü</button>
-        <button className={`tag-btn ${filterType === 'tracks' ? 'active' : ''}`} onClick={() => setFilterType('tracks')}>Şarkılar ({tracks.length})</button>
-        <button className={`tag-btn ${filterType === 'albums' ? 'active' : ''}`} onClick={() => setFilterType('albums')}>Albümler ({albums.length})</button>
-        <button className={`tag-btn ${filterType === 'artists' ? 'active' : ''}`} onClick={() => setFilterType('artists')}>Sanatçılar ({artists.length})</button>
-        {isSearching && <span style={{ display:'inline-flex', alignItems:'center', gap:'6px', color:'#1ed760', fontSize:'12px', marginLeft:'8px' }}><Loader2 size={14} className="spin" /> Sunucuda aranıyor...</span>}
-        {serverResults && query && !isSearching && <span style={{ color:'#a7a7a7', fontSize:'11px', marginLeft:'8px' }}>Sunucu sonuçları</span>}
-        {serverFailed && query && !isSearching && <span style={{ color:'#ffb74d', fontSize:'11px', marginLeft:'8px' }}>Sunucuya ulaşılamadı - yerel sonuçlar gösteriliyor</span>}
-      </div>
+      {query && (
+        <div className="search-filter-row">
+          <button className={`tag-btn ${filterType === 'all' ? 'active' : ''}`} onClick={() => setFilterType('all')}>{t('search.all')}</button>
+          <button className={`tag-btn ${filterType === 'tracks' ? 'active' : ''}`} onClick={() => setFilterType('tracks')}>{t('search.tracks')} ({tracks.length})</button>
+          <button className={`tag-btn ${filterType === 'albums' ? 'active' : ''}`} onClick={() => setFilterType('albums')}>{t('search.albums')} ({albums.length})</button>
+          <button className={`tag-btn ${filterType === 'artists' ? 'active' : ''}`} onClick={() => setFilterType('artists')}>{t('search.artists')} ({artists.length})</button>
+          {isSearching && (
+            <span className="search-status searching">
+              <Loader2 size={14} className="spin" /> {t('search.searchingServer')}
+            </span>
+          )}
+          {serverResults && query && !isSearching && (
+            <span className="search-status">{t('search.serverResults')}</span>
+          )}
+          {serverFailed && query && !isSearching && (
+            <span className="search-status warn">{t('search.serverFailed')}</span>
+          )}
+        </div>
+      )}
 
       {query ? (
         <>
           {tracks.length === 0 && albums.length === 0 && artists.length === 0 && !isSearching ? (
-            <div style={{ textAlign:'center', padding:'40px 0', color:'#888' }}>
-              <SearchIcon size={32} style={{ opacity:0.3, marginBottom:'12px' }} />
-              <div>“{query}” için sonuç bulunamadı.</div>
-              {!isConnected && <div style={{ fontSize:'12px', marginTop:'6px' }}>Çevrimdışı - yerel kütüphane ve yerel klasör arandı.</div>}
+            <div className="empty-panel">
+              <SearchIcon size={38} style={{ opacity: 0.3 }} />
+              <div className="empty-panel-title">{t('search.noResults', { query })}</div>
+              {!isConnected && <div className="empty-panel-sub">{t('search.offlineHint')}</div>}
             </div>
           ) : (
             <>
               {filterType === 'all' && topResult && (
-                <div style={{ display: 'grid', gridTemplateColumns: '40% 1fr', gap: '24px' }}>
+                <div className="search-top-grid">
                   <div>
-                    <h2 className="section-title" style={{ marginBottom: '16px' }}>En İyi Sonuç</h2>
-                    <div className="media-card" style={{ height: 'calc(100% - 44px)', display: 'flex', flexDirection: 'column', justifyContent: 'center' }} onClick={() => {
-                      const { type, item } = topResult;
-                      if (type === 'track') playTrack(item, tracks, 0);
-                      else if (type === 'album') onSelectAlbum(item);
-                      else onSelectArtist(item);
-                    }}>
+                    <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('search.topResult')}</h2>
+                    <div
+                      className="media-card search-top-card"
+                      onClick={() => {
+                        const { type, item } = topResult;
+                        if (type === 'track') playTrack(item, tracks, 0);
+                        else if (type === 'album') onSelectAlbum(item);
+                        else onSelectArtist(item);
+                      }}
+                    >
                       <img
-                        src={topResult.item.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=200'}
+                        src={topResult.item.imageUrl || DEFAULT_COVER}
                         alt={topResult.item.title || topResult.item.name}
-                        style={{ width: '92px', height: '92px', borderRadius: topResult.type === 'artist' ? '50%' : '8px', objectFit: 'cover', marginBottom: '16px', boxShadow: '0 8px 16px rgba(0,0,0,0.5)' }}
+                        className={`search-top-img ${topResult.type === 'artist' ? 'artist' : ''}`}
                       />
-                      <div style={{ fontSize: '28px', fontWeight: 800, marginBottom: '6px' }}>{topResult.item.title || topResult.item.name}</div>
-                      <div style={{ color: '#a7a7a7', fontSize: '14px' }}>
-                        {topResult.type === 'track' ? `Şarkı • ${topResult.item.artist}` : topResult.type === 'album' ? `Albüm • ${topResult.item.artist || ''}` : 'Sanatçı'}
+                      <div className="search-top-name">{topResult.item.title || topResult.item.name}</div>
+                      <div className="search-top-type">
+                        {topResult.type === 'track'
+                          ? `${t('stats.track')} • ${topResult.item.artist || t('common.unknownArtist')}`
+                          : topResult.type === 'album'
+                            ? `${t('stats.album')} • ${topResult.item.artist || ''}`
+                            : t('stats.artist')}
                       </div>
+                      {topResult.type === 'track' && !topResult.item.unsupported && (
+                        <button
+                          className="search-top-play"
+                          onClick={(e) => { e.stopPropagation(); playTrack(topResult.item, tracks, 0); }}
+                          title={t('common.play')}
+                        >
+                          <Play size={20} fill="#000" />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div>
-                    <h2 className="section-title" style={{ marginBottom: '16px' }}>Şarkılar</h2>
-                    <TrackTable tracks={tracks.slice(0, 4)} showCover={true} onSelectArtist={onSelectArtist} onSelectAlbum={onSelectAlbum} />
+                    <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('search.tracks')}</h2>
+                    <TrackTable
+                      tracks={tracks.slice(0, 4)}
+                      showCover={true}
+                      onSelectArtist={onSelectArtist}
+                      onSelectAlbum={onSelectAlbum}
+                    />
                   </div>
                 </div>
               )}
+
               {(filterType === 'tracks' || (filterType === 'all' && tracks.length > 4)) && (
                 <div>
-                  <h2 className="section-title" style={{ marginBottom: '16px' }}>{filterType === 'tracks' ? 'Tüm Eşleşen Şarkılar' : 'Diğer Şarkılar'}</h2>
-                  <TrackTable tracks={filterType === 'tracks' ? tracks : tracks.slice(4)} showCover={true} onSelectArtist={onSelectArtist} onSelectAlbum={onSelectAlbum} />
+                  <h2 className="section-title" style={{ marginBottom: '16px' }}>
+                    {filterType === 'tracks' ? t('search.allTracks') : t('search.otherTracks')}
+                  </h2>
+                  <TrackTable
+                    tracks={filterType === 'tracks' ? tracks : tracks.slice(4)}
+                    showCover={true}
+                    onSelectArtist={onSelectArtist}
+                    onSelectAlbum={onSelectAlbum}
+                  />
                 </div>
               )}
+
               {(filterType === 'all' || filterType === 'albums') && albums.length > 0 && (
                 <div>
-                  <h2 className="section-title" style={{ marginBottom: '16px' }}>Albümler</h2>
+                  <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('search.albums')}</h2>
                   <div className="cards-grid">
                     {albums.map(album => (
-                      <AlbumCard key={album.id} album={album} onClick={() => onSelectAlbum(album)} onPlay={() => {
-                        const aTracks = allTracksForAlbum.filter(t => t.albumId === album.id || norm(t.album) === norm(album.name));
-                        if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
-                      }} />
+                      <AlbumCard
+                        key={album.id || `${album.name}-${album.artist}`}
+                        album={album}
+                        onClick={() => onSelectAlbum(album)}
+                        onPlay={() => {
+                          const aTracks = allTracks.filter(tr =>
+                            (album.id && tr.albumId === album.id)
+                            || (normalizeText(tr.album) === normalizeText(album.name)
+                              && (!album.artist || normalizeText(tr.albumArtist || tr.artist) === normalizeText(album.artist)))
+                          );
+                          if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
+                        }}
+                      />
                     ))}
                   </div>
                 </div>
               )}
+
               {(filterType === 'all' || filterType === 'artists') && artists.length > 0 && (
                 <div>
-                  <h2 className="section-title" style={{ marginBottom: '16px' }}>Sanatçılar</h2>
+                  <h2 className="section-title" style={{ marginBottom: '16px' }}>{t('search.artists')}</h2>
                   <div className="cards-grid">
                     {artists.map(artist => (
                       <ArtistCard
-                        key={artist.id}
+                        key={artist.id || artist.name}
                         artist={artist}
                         onClick={() => onSelectArtist(artist)}
                         onPlay={() => {
-                          const aTracks = allTracksForAlbum.filter(t => (artist.id && t.artistId === artist.id) || norm(t.artist) === norm(artist.name));
+                          const aTracks = allTracks.filter(tr =>
+                            (artist.id && tr.artistId === artist.id)
+                            || String(tr.artist || '').split(',').map(s => normalizeText(s)).includes(normalizeText(artist.name))
+                          );
                           if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
                         }}
                       />
@@ -201,10 +299,27 @@ export default function SearchView({ searchQuery, libraryData, localTracks = [],
           )}
         </>
       ) : (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: '#888' }}>
+        <div className="search-empty">
           <SearchIcon size={48} style={{ opacity: 0.3, marginBottom: '16px' }} />
-          <h3>Aramak için bir şarkı, sanatçı veya albüm adı yazın.</h3>
-          <p style={{ fontSize:'12px', marginTop:'8px', color:'#666' }}>{isConnected ? 'Jellyfin sunucunda canlı arama yapılır; yerel klasördeki parçalar da listelenir.' : 'Çevrimdışı: yerel kütüphane ve yerel klasör aranır.'}</p>
+          <h3>{t('search.emptyTitle')}</h3>
+          <p>{isConnected ? t('search.emptyHint') : t('search.emptyHintOffline')}</p>
+
+          {history.length > 0 && (
+            <div className="search-empty-history">
+              <div className="search-empty-history-head">
+                <span><Clock size={13} /> {t('search.historyTitle')}</span>
+                <button onClick={handleClearHistory}>{t('topbar.clearHistory')}</button>
+              </div>
+              <div className="search-history-chips">
+                {history.map((item, i) => (
+                  <button key={`${item}-${i}`} className="search-history-chip" onClick={() => handlePickHistory(item)}>
+                    <Clock size={12} /> {item}
+                  </button>
+                ))}
+              </div>
+              <div className="search-empty-history-hint">{t('search.historyHint')}</div>
+            </div>
+          )}
         </div>
       )}
     </div>

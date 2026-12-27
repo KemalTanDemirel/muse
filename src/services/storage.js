@@ -10,6 +10,11 @@ const STORAGE_KEYS = {
   REPEAT: 'muse_repeat',
   FAVORITES: 'muse_favorites',
   PLAY_HISTORY: 'muse_play_history',
+  LOCAL_PLAYLISTS: 'muse_local_playlists',
+  SESSION: 'muse_session',
+  STATS: 'muse_listening_stats',
+  SETTINGS: 'muse_settings',
+  SEARCH_HISTORY: 'muse_search_history',
 };
 
 // Simple base64 obfuscation to avoid plain-text token in devtools at a glance
@@ -39,12 +44,59 @@ function decodeConfig(str) {
 function safeSet(key, value) {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch (e) {
     console.warn(`Storage quota exceeded or unavailable for ${key}:`, e.message);
+    return false;
   }
 }
 
+function getJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function todayKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function compactStatsTrack(track) {
+  return {
+    id: track.id,
+    title: track.title || '',
+    artist: track.artist || '',
+    artistId: track.artistId || '',
+    album: track.album || '',
+    albumId: track.albumId || '',
+    albumArtist: track.albumArtist || track.artist || '',
+    duration: track.duration || 0,
+    genres: track.genres || [],
+    year: track.year || 0,
+    trackNumber: track.trackNumber || 1,
+    discNumber: track.discNumber || 1,
+    imageUrl: track.imageUrl || '',
+    streamUrl: track.streamUrl || '',
+    fallbackUrl: track.fallbackUrl || '',
+    container: track.container || '',
+    isLocal: !!track.isLocal,
+    localPath: track.localPath || '',
+    unsupported: !!track.unsupported,
+  };
+}
+
 export const Storage = {
+  keys: STORAGE_KEYS,
+  todayKey,
+
   getServerConfig() {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.SERVER_CONFIG);
@@ -136,5 +188,181 @@ export const Storage = {
 
   clearPlayHistory() {
     try { localStorage.removeItem(STORAGE_KEYS.PLAY_HISTORY); } catch {}
+  },
+
+  /* ------------------------------ Settings ------------------------------- */
+
+  getSettings() {
+    const data = getJson(STORAGE_KEYS.SETTINGS, {});
+    return data && typeof data === 'object' ? data : {};
+  },
+
+  saveSettings(settings) {
+    safeSet(STORAGE_KEYS.SETTINGS, JSON.stringify(settings || {}));
+  },
+
+  /* --------------------------- Local playlists --------------------------- */
+
+  getLocalPlaylists() {
+    const data = getJson(STORAGE_KEYS.LOCAL_PLAYLISTS, []);
+    return Array.isArray(data) ? data.filter(p => p && typeof p === 'object' && p.id) : [];
+  },
+
+  saveLocalPlaylists(playlists) {
+    if (!Array.isArray(playlists)) return false;
+    return safeSet(STORAGE_KEYS.LOCAL_PLAYLISTS, JSON.stringify(playlists));
+  },
+
+  /* ------------------------------ Session -------------------------------- */
+
+  getSession() {
+    const data = getJson(STORAGE_KEYS.SESSION, null);
+    if (!data || typeof data !== 'object' || !data.track) return null;
+    return data;
+  },
+
+  saveSession(session) {
+    if (!session || !session.track) return;
+    safeSet(STORAGE_KEYS.SESSION, JSON.stringify(session));
+  },
+
+  clearSession() {
+    try { localStorage.removeItem(STORAGE_KEYS.SESSION); } catch {}
+  },
+
+  /* --------------------------- Listening stats --------------------------- */
+
+  getStats() {
+    const data = getJson(STORAGE_KEYS.STATS, null);
+    if (!data || typeof data !== 'object') {
+      return { tracks: {}, daily: {}, totalSeconds: 0, totalPlays: 0 };
+    }
+    return {
+      tracks: data.tracks && typeof data.tracks === 'object' ? data.tracks : {},
+      daily: data.daily && typeof data.daily === 'object' ? data.daily : {},
+      totalSeconds: Number(data.totalSeconds) || 0,
+      totalPlays: Number(data.totalPlays) || 0,
+    };
+  },
+
+  saveStats(stats) {
+    safeSet(STORAGE_KEYS.STATS, JSON.stringify(stats));
+  },
+
+  recordPlay(track) {
+    if (!track?.id) return this.getStats();
+    const stats = this.getStats();
+    const id = track.id;
+    const existing = stats.tracks[id] || {};
+    const now = Date.now();
+    stats.tracks[id] = {
+      ...existing,
+      ...compactStatsTrack(track),
+      playCount: (existing.playCount || 0) + 1,
+      totalTime: existing.totalTime || 0,
+      firstPlayed: existing.firstPlayed || now,
+      lastPlayed: now,
+    };
+    stats.totalPlays = (stats.totalPlays || 0) + 1;
+    this.saveStats(stats);
+    return stats;
+  },
+
+  addListeningTime(track, seconds) {
+    const sec = Number(seconds);
+    if (!track?.id || !Number.isFinite(sec) || sec <= 0) return this.getStats();
+    const stats = this.getStats();
+    const id = track.id;
+    const existing = stats.tracks[id] || {
+      ...compactStatsTrack(track),
+      playCount: 0,
+      totalTime: 0,
+      firstPlayed: Date.now(),
+      lastPlayed: Date.now(),
+    };
+    existing.totalTime = (existing.totalTime || 0) + sec;
+    // Refresh lightweight metadata if it was missing
+    if (!existing.title && track.title) {
+      Object.assign(existing, compactStatsTrack(track), {
+        playCount: existing.playCount || 0,
+        totalTime: existing.totalTime,
+        firstPlayed: existing.firstPlayed,
+        lastPlayed: existing.lastPlayed,
+      });
+    }
+    stats.tracks[id] = existing;
+    stats.totalSeconds = (stats.totalSeconds || 0) + sec;
+    const day = todayKey();
+    stats.daily[day] = (stats.daily[day] || 0) + sec;
+    this.saveStats(stats);
+    return stats;
+  },
+
+  resetStats() {
+    const empty = { tracks: {}, daily: {}, totalSeconds: 0, totalPlays: 0 };
+    this.saveStats(empty);
+    return empty;
+  },
+
+  /* --------------------------- Search history ---------------------------- */
+
+  getSearchHistory() {
+    const data = getJson(STORAGE_KEYS.SEARCH_HISTORY, []);
+    return Array.isArray(data) ? data.filter(s => typeof s === 'string').slice(0, 12) : [];
+  },
+
+  pushSearchHistory(query) {
+    const q = String(query || '').trim();
+    if (q.length < 2) return;
+    const hist = this.getSearchHistory().filter(item => item.toLocaleLowerCase('tr-TR') !== q.toLocaleLowerCase('tr-TR'));
+    hist.unshift(q);
+    safeSet(STORAGE_KEYS.SEARCH_HISTORY, JSON.stringify(hist.slice(0, 12)));
+  },
+
+  clearSearchHistory() {
+    try { localStorage.removeItem(STORAGE_KEYS.SEARCH_HISTORY); } catch {}
+  },
+
+  /* ------------------------------ Backup --------------------------------- */
+
+  exportData() {
+    return {
+      app: 'Muse',
+      schema: 1,
+      exportedAt: new Date().toISOString(),
+      favorites: this.getFavorites(),
+      playlists: this.getLocalPlaylists(),
+      stats: this.getStats(),
+      settings: this.getSettings(),
+      searchHistory: this.getSearchHistory(),
+      playHistory: this.getPlayHistory(),
+      volume: this.getVolume(),
+      muted: this.getMuted(),
+      shuffle: this.getShuffle(),
+      repeat: this.getRepeat(),
+      session: this.getSession(),
+    };
+  },
+
+  importData(data) {
+    if (!data || typeof data !== 'object') throw new Error('Geçersiz yedek verisi');
+    let applied = 0;
+    if (Array.isArray(data.favorites)) { this.saveFavorites(data.favorites); applied++; }
+    if (Array.isArray(data.playlists)) { this.saveLocalPlaylists(data.playlists); applied++; }
+    if (data.stats && typeof data.stats === 'object') { this.saveStats({
+      tracks: data.stats.tracks || {},
+      daily: data.stats.daily || {},
+      totalSeconds: Number(data.stats.totalSeconds) || 0,
+      totalPlays: Number(data.stats.totalPlays) || 0,
+    }); applied++; }
+    if (data.settings && typeof data.settings === 'object') { this.saveSettings(data.settings); applied++; }
+    if (Array.isArray(data.searchHistory)) { safeSet(STORAGE_KEYS.SEARCH_HISTORY, JSON.stringify(data.searchHistory.slice(0, 12))); applied++; }
+    if (Array.isArray(data.playHistory)) { safeSet(STORAGE_KEYS.PLAY_HISTORY, JSON.stringify(data.playHistory.slice(0, 200))); applied++; }
+    if (Number.isFinite(Number(data.volume))) this.setVolume(data.volume);
+    if (typeof data.muted === 'boolean') this.setMuted(data.muted);
+    if (typeof data.shuffle === 'boolean') this.setShuffle(data.shuffle);
+    if (['off', 'all', 'one'].includes(data.repeat)) this.setRepeat(data.repeat);
+    if (data.session && typeof data.session === 'object') this.saveSession(data.session);
+    return { applied };
   },
 };

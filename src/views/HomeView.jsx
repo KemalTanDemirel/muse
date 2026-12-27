@@ -1,56 +1,98 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Play, Server, RefreshCw, FolderOpen, HardDrive } from 'lucide-react';
+import React, { useMemo } from 'react';
+import {
+  Play, Server, RefreshCw, FolderOpen, HardDrive, Sparkles, Heart, History, BarChart3,
+  ListMusic, Disc3
+} from 'lucide-react';
 import AlbumCard from '../components/AlbumCard';
 import ArtistCard from '../components/ArtistCard';
 import TrackTable from '../components/TrackTable';
 import { usePlayer } from '../context/PlayerContext';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { usePlaylists } from '../context/PlaylistContext';
 import { getRecommendations } from '../services/recommendation';
 import { getPlaylistItems } from '../services/jellyfin';
 import { Storage } from '../services/storage';
 
-function getGreeting() {
-  const hour = new Date().getHours();
-  if (hour >= 5 && hour < 12) return 'Günaydın';
-  if (hour >= 12 && hour < 18) return 'İyi günler';
-  if (hour >= 18 && hour < 22) return 'İyi akşamlar';
-  return 'İyi geceler';
-}
+const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=150';
+
+const SMART_QUICK = [
+  { type: 'liked', icon: Heart },
+  { type: 'recent', icon: History },
+  { type: 'mostPlayed', icon: BarChart3 },
+];
 
 export default function HomeView({
   libraryData,
   onSelectAlbum,
   onSelectArtist,
   onSelectPlaylist,
+  onSelectLocalPlaylist,
+  onSelectSmart,
   isLoading,
   localTracks = [],
   localFolder = '',
   isScanningLocal = false,
   onSelectLocalFolder,
+  onRescanLocal,
+  onNavigate,
 }) {
   const { playTrack, currentTrack, favorites } = usePlayer();
   const { isConnected, serverUrl, token, userId, setIsLoginModalOpen } = useAuth();
-  const greeting = getGreeting();
+  const { t, lang } = useSettings();
+  const { playlists: localPlaylists, getPlaylistTracks } = usePlaylists();
+
+  const greeting = (() => {
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) return t('home.greetingMorning');
+    if (hour >= 12 && hour < 18) return t('home.greetingDay');
+    if (hour >= 18 && hour < 22) return t('home.greetingEvening');
+    return t('home.greetingNight');
+  })();
 
   const albums = libraryData.albums || [];
   const artists = libraryData.artists || [];
-  const tracks = libraryData.tracks || [];
+  const serverTracks = libraryData.tracks || [];
   const playlists = libraryData.playlists || [];
 
-  const recommendations = useMemo(() => {
-    const srcTracks = isConnected ? tracks : localTracks;
-    const srcData = isConnected ? libraryData : { tracks: localTracks, albums: [], artists: [], playlists: [] };
-    if (srcTracks.length <= 5) return [];
-    return getRecommendations(srcData, favorites, Storage.getPlayHistory(), currentTrack, 6);
-  }, [isConnected, tracks, localTracks, libraryData, favorites, currentTrack?.id]);
+  const allTracks = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const tr of [...serverTracks, ...localTracks]) {
+      if (!tr?.id || seen.has(tr.id)) continue;
+      seen.add(tr.id);
+      out.push(tr);
+    }
+    return out;
+  }, [serverTracks, localTracks]);
 
-  const quickPicks = [
-    ...(playlists.slice(0, 3).map(p => ({ ...p, type: 'playlist' }))),
-    ...(albums.slice(0, 3).map(a => ({ ...a, type: 'album' }))),
-  ].slice(0, 6);
+  const recommendations = useMemo(() => {
+    const srcTracks = allTracks;
+    if (srcTracks.length <= 5) return [];
+    const srcData = { ...libraryData, tracks: srcTracks };
+    return getRecommendations(srcData, favorites, Storage.getPlayHistory(), currentTrack, 6);
+  }, [allTracks, libraryData, favorites, currentTrack?.id]);
+
+  const quickPicks = useMemo(() => {
+    const items = [];
+    localPlaylists.slice(0, 2).forEach(pl => items.push({
+      ...pl,
+      name: pl.name,
+      type: 'localPlaylist',
+      imageUrl: null,
+    }));
+    playlists.slice(0, 3).forEach(p => items.push({ ...p, type: 'playlist' }));
+    albums.slice(0, 3).forEach(a => items.push({ ...a, type: 'album' }));
+    return items.slice(0, 6);
+  }, [localPlaylists, playlists, albums]);
 
   const handleQuickPickPlay = async (e, item) => {
     e.stopPropagation();
+    if (item.type === 'localPlaylist') {
+      const pTracks = getPlaylistTracks(item, allTracks).filter(tr => tr && !tr.unsupported);
+      if (pTracks.length > 0) playTrack(pTracks[0], pTracks, 0);
+      return;
+    }
     if (item.type === 'playlist') {
       let pTracks = [];
       if (isConnected && serverUrl && token && userId) {
@@ -58,54 +100,181 @@ export default function HomeView({
           pTracks = await getPlaylistItems(serverUrl, token, userId, item.id);
         } catch {}
       }
-      if (pTracks.length === 0) pTracks = tracks.filter(t => t.playlistId === item.id);
+      if (pTracks.length === 0) pTracks = serverTracks.filter(t => t.playlistId === item.id);
       if (pTracks.length > 0) playTrack(pTracks[0], pTracks, 0);
-      else if (tracks.length > 0) playTrack(tracks[0], tracks, 0);
+      else if (allTracks.length > 0) playTrack(allTracks[0], allTracks, 0);
     } else {
-      const aTracks = tracks.filter(t => t.albumId === item.id || t.album === item.name);
+      const aTracks = allTracks.filter(t =>
+        (item.id && t.albumId === item.id)
+        || ((t.album || '').trim().toLocaleLowerCase('tr-TR') === String(item.name || '').trim().toLocaleLowerCase('tr-TR'))
+      );
       if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
-      else if (tracks.length > 0) playTrack(tracks[0], tracks, 0);
+      else if (allTracks.length > 0) playTrack(allTracks[0], allTracks, 0);
     }
   };
 
   const handleQuickPickClick = (item) => {
-    if (item.type === 'playlist') onSelectPlaylist(item);
-    else onSelectAlbum(item);
+    if (item.type === 'localPlaylist') onSelectLocalPlaylist?.(item);
+    else if (item.type === 'playlist') onSelectPlaylist?.(item);
+    else onSelectAlbum?.(item);
   };
 
+  const renderPublicFolderCard = () => (
+    <div className={`local-folder-banner ${localTracks.length > 0 ? 'active' : ''}`}>
+      <div className="local-folder-info">
+        {isScanningLocal
+          ? <RefreshCw size={18} color="var(--color-primary)" className="spin" />
+          : <HardDrive size={18} color={localTracks.length > 0 ? 'var(--color-primary)' : 'var(--color-text-subdued)'} />}
+        <div style={{ minWidth: 0 }}>
+          <div className="local-folder-title">
+            {localFolder
+              ? `${t('home.localSection')}: ${localFolder.split(/[/\\]/).filter(Boolean).pop() || localFolder}`
+              : t('home.localFolderTitle')}
+          </div>
+          <div className="local-folder-sub">
+            {localFolder
+              ? (isScanningLocal
+                ? t('local.scanning')
+                : t('home.localWithJellyfin', { count: localTracks.length }))
+              : t('home.localDesc')}
+          </div>
+        </div>
+      </div>
+      <div className="local-folder-actions">
+        {localFolder && onRescanLocal && (
+          <button
+            className="tag-btn"
+            onClick={() => onRescanLocal(false)}
+            disabled={isScanningLocal}
+            title={t('local.rescan')}
+          >
+            <RefreshCw size={13} className={isScanningLocal ? 'spin' : ''} />
+          </button>
+        )}
+        <button
+          className={`tag-btn ${localFolder ? '' : 'active'} local-folder-btn`}
+          onClick={onSelectLocalFolder}
+        >
+          <FolderOpen size={14} /> {localFolder ? t('home.changeFolder') : t('home.addLocal')}
+        </button>
+      </div>
+    </div>
+  );
+
+  /* ------------------------------ Not connected ---------------------------- */
+
   if (!isConnected) {
-    // If local folder/tracks available, show local library instead of only connect prompt
-    if (localTracks.length > 0 || localFolder) {
+    if (localTracks.length > 0 || localFolder || isScanningLocal) {
       return (
         <div className="view-content">
-          <div style={{ background:'rgba(30,215,96,0.08)', border:'1px solid rgba(30,215,96,0.2)', borderRadius:'12px', padding:'16px', display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'16px' }}>
-            <div style={{ display:'flex', alignItems:'center', gap:'12px' }}>
-              <HardDrive size={20} color="#1ed760" />
-              <div>
-                <div style={{ fontWeight:700, fontSize:'13px' }}>Yerel Klasör: {localFolder || 'Seçilmedi'}</div>
-                <div style={{ fontSize:'11px', color:'#a7a7a7' }}>{isScanningLocal ? 'Taranıyor...' : `${localTracks.length} parça bulundu • Jellyfin olmadan çalınabilir`}</div>
+          <div className={`local-folder-banner ${localTracks.length > 0 ? 'active' : ''}`}>
+            <div className="local-folder-info">
+              {isScanningLocal
+                ? <RefreshCw size={20} color="var(--color-primary)" className="spin" />
+                : <HardDrive size={20} color="var(--color-primary)" />}
+              <div style={{ minWidth: 0 }}>
+                <div className="local-folder-title">
+                  {t('home.localFolderLabel', { folder: localFolder || t('home.noFolderSelected') })}
+                </div>
+                <div className="local-folder-sub">
+                  {isScanningLocal
+                    ? t('local.scanning')
+                    : t('home.foundTracks', { count: localTracks.length })}
+                </div>
               </div>
             </div>
-            <button className="tag-btn active" onClick={onSelectLocalFolder} style={{ display:'flex', alignItems:'center', gap:'6px' }}><FolderOpen size={14} /> Klasör Değiştir</button>
+            <div className="local-folder-actions">
+              {localFolder && onRescanLocal && (
+                <button className="tag-btn" onClick={() => onRescanLocal(false)} disabled={isScanningLocal}>
+                  <RefreshCw size={13} className={isScanningLocal ? 'spin' : ''} /> {t('local.rescan')}
+                </button>
+              )}
+              <button className="tag-btn active local-folder-btn" onClick={onSelectLocalFolder}>
+                <FolderOpen size={14} /> {t('home.changeFolder')}
+              </button>
+            </div>
           </div>
-          <h1 className="hero-greeting">Yerel Kütüphane</h1>
-          {isScanningLocal ? (
-            <div style={{ color:'#888', padding:'20px', display:'flex', alignItems:'center', gap:'8px' }}><RefreshCw size={16} className="spin" /> Klasör taranıyor...</div>
+
+          <h1 className="hero-greeting">{t('home.localTitle')}</h1>
+
+          {isScanningLocal && localTracks.length === 0 ? (
+            <div className="home-scanning">
+              <RefreshCw size={16} className="spin" /> {t('local.scanning')}
+            </div>
           ) : localTracks.length > 0 ? (
             <>
-              <div style={{ display:'flex', gap:'8px', marginBottom:'12px', alignItems:'center' }}>
-                <button className="btn-primary" style={{ width:'auto', padding:'10px 20px', marginTop:0 }} onClick={() => playTrack(localTracks[0], localTracks, 0)}><Play size={16} fill="#000" style={{ marginRight:'6px' }} /> Tümünü Çal</button>
-                {localTracks.length > 50 && <span style={{ fontSize:'11px', color:'#888' }}>İlk 50 parça gösteriliyor - tümü için Kitaplığın → Yerel</span>}
+              <div className="home-play-row">
+                <button
+                  className="btn-primary btn-inline"
+                  onClick={() => {
+                    const playable = localTracks.filter(tr => tr && !tr.unsupported);
+                    if (playable.length > 0) playTrack(playable[0], playable, 0);
+                  }}
+                >
+                  <Play size={16} fill="#000" /> {t('home.playAll')}
+                </button>
+                <span className="home-play-meta">{t('local.tracksFound', { count: localTracks.length })}</span>
               </div>
-              <TrackTable tracks={localTracks.slice(0, 50)} showCover={false} onSelectArtist={() => {}} onSelectAlbum={() => {}} />
+
+              <div className="home-smart-row">
+                {SMART_QUICK.map(({ type, icon: Icon }) => (
+                  <button key={type} className="home-smart-chip" onClick={() => onSelectSmart?.(type)}>
+                    <span className={`home-smart-icon ${type}`}><Icon size={16} /></span>
+                    <span>{t(`home.smart${type.charAt(0).toUpperCase()}${type.slice(1)}`)}</span>
+                  </button>
+                ))}
+                <button className="home-smart-chip" onClick={() => onNavigate?.('playlists', null)}>
+                  <span className="home-smart-icon playlists"><ListMusic size={16} /></span>
+                  <span>{t('nav.playlists')}</span>
+                </button>
+                <button className="home-smart-chip" onClick={() => onNavigate?.('library', null)}>
+                  <span className="home-smart-icon local"><Disc3 size={16} /></span>
+                  <span>{t('local.allTracks')}</span>
+                </button>
+              </div>
+
+              <TrackTable
+                tracks={localTracks}
+                showCover={true}
+                onSelectArtist={onSelectArtist}
+                onSelectAlbum={onSelectAlbum}
+              />
+
               {recommendations.length > 0 && (
-                <div style={{ marginTop:'24px' }}>
-                  <h2 className="section-title">✨ Önerilenler</h2>
+                <div style={{ marginTop: '24px' }}>
+                  <div className="section-header">
+                    <h2 className="section-title"><Sparkles size={17} /> {t('home.recommendedTitle')}</h2>
+                    <button
+                      className="tag-btn"
+                      onClick={() => {
+                        if (recommendations.length > 0) playTrack(recommendations[0], recommendations, 0);
+                      }}
+                    >
+                      <Play size={13} /> {t('common.playAll')}
+                    </button>
+                  </div>
                   <div className="cards-grid">
-                    {recommendations.map(t => (
-                      <div key={`rec-${t.id}`} className="media-card" onClick={() => playTrack(t, recommendations, recommendations.indexOf(t))}>
-                        <div className="card-title">{t.title}</div>
-                        <div className="card-subtitle">{t.artist} • {t.reason}</div>
+                    {recommendations.map((rec, idx) => (
+                      <div
+                        key={`rec-${rec.id}`}
+                        className="media-card"
+                        onClick={() => playTrack(rec, recommendations, idx)}
+                      >
+                        <div className="card-img-wrapper">
+                          <img src={rec.imageUrl || DEFAULT_COVER} alt={rec.title} className="card-img" />
+                          <button
+                            className="card-play-btn"
+                            onClick={(e) => { e.stopPropagation(); playTrack(rec, recommendations, idx); }}
+                          >
+                            <Play size={18} fill="#000" />
+                          </button>
+                        </div>
+                        <div className="card-title">{rec.title}</div>
+                        <div className="card-subtitle">
+                          {rec.artist} • <span style={{ color: 'var(--color-primary)' }}>
+                            {lang === 'tr' ? rec.reason : t('home.smartRecommended')}
+                          </span>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -113,38 +282,51 @@ export default function HomeView({
               )}
             </>
           ) : (
-            <div style={{ color:'#888', padding:'20px' }}>Bu klasörde müzik bulunamadı (.mp3, .flac, .wav, .ogg, .m4a)</div>
+            <div className="empty-panel">
+              <FolderOpen size={38} style={{ opacity: 0.35 }} />
+              <div className="empty-panel-title">{t('home.noMusic')}</div>
+            </div>
           )}
-          <div style={{ marginTop:'24px', textAlign:'center' }}>
-            <button className="btn-secondary" style={{ width:'auto', padding:'10px 20px' }} onClick={() => setIsLoginModalOpen(true)}>Jellyfin’e Bağlan</button>
+
+          <div className="home-connect-foot">
+            <button className="btn-secondary btn-inline" onClick={() => setIsLoginModalOpen(true)}>
+              <Server size={15} /> {t('home.continueJellyfin')}
+            </button>
           </div>
         </div>
       );
     }
+
     return (
-      <div className="view-content" style={{ alignItems: 'center', justifyContent: 'center', minHeight: '60vh', textAlign: 'center' }}>
-        <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: 'rgba(30, 215, 96, 0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#1ed760', marginBottom: '20px' }}>
-          <Server size={40} />
+      <div className="view-content home-connect">
+        <div className="home-connect-icon"><Server size={40} /></div>
+        <h1 className="home-connect-title">{t('home.connectTitle')}</h1>
+        <p className="home-connect-desc">{t('home.connectDesc')}</p>
+        <p className="home-connect-or">{t('home.orLocal')}</p>
+        <div className="home-connect-actions">
+          <button className="btn-primary btn-inline" onClick={() => setIsLoginModalOpen(true)}>
+            {t('home.connectBtn')}
+          </button>
+          <button className="btn-secondary btn-inline" onClick={onSelectLocalFolder}>
+            <FolderOpen size={18} /> {t('home.selectFolderBtn')}
+          </button>
         </div>
-        <h1 style={{ fontSize: '32px', fontWeight: 800, marginBottom: '12px' }}>Jellyfin Sunucunuza Bağlanın</h1>
-        <p style={{ color: '#a7a7a7', fontSize: '15px', maxWidth: '480px', lineHeight: '1.5', marginBottom: '12px' }}>
-          Evinizdeki Jellyfin sunucusunda bulunan müzik kütüphanenizi Spotify arayüzüyle dinlemek için sunucu bilgilerinizi girin.
-        </p>
-        <p style={{ color: '#666', fontSize: '12px', marginBottom: '20px' }}>veya Jellyfin olmadan yerel klasörünüzden müzik dinleyin</p>
-        <div style={{ display:'flex', gap:'12px', justifyContent:'center' }}>
-          <button className="btn-primary" style={{ width: 'auto', padding: '14px 32px', fontSize: '15px', marginTop:0 }} onClick={() => setIsLoginModalOpen(true)}>Sunucuya Bağlan</button>
-          <button className="btn-secondary" style={{ width:'auto', padding:'14px 24px', fontSize:'14px', display:'flex', alignItems:'center', gap:'8px', marginTop:0 }} onClick={onSelectLocalFolder}><FolderOpen size={18} /> Yerel Klasör Seç</button>
-        </div>
-        {isScanningLocal && <div style={{ marginTop:'12px', color:'#1ed760', fontSize:'12px', display:'flex', alignItems:'center', justifyContent:'center', gap:'6px' }}><RefreshCw size={14} className="spin" /> Taranıyor...</div>}
+        {isScanningLocal && (
+          <div className="home-scanning">
+            <RefreshCw size={14} className="spin" /> {t('local.scanning')}
+          </div>
+        )}
       </div>
     );
   }
 
+  /* -------------------------------- Connected ------------------------------ */
+
   if (isLoading) {
     return (
-      <div className="view-content" style={{ alignItems: 'center', justifyContent: 'center', minHeight: '50vh', color: '#888' }}>
-        <RefreshCw size={32} className="spin" style={{ marginBottom: '16px', color: '#1ed760' }} />
-        <div>Jellyfin müzik kütüphaneniz yükleniyor...</div>
+      <div className="view-content view-loading">
+        <RefreshCw size={32} className="spin" />
+        <div>{t('home.jellyfinLoading')}</div>
       </div>
     );
   }
@@ -161,16 +343,16 @@ export default function HomeView({
                 className="quick-pick-card"
                 onClick={() => handleQuickPickClick(item)}
               >
-                <img
-                  src={item.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=150'}
-                  alt={item.name}
-                  className="quick-pick-img"
-                />
+                {item.imageUrl ? (
+                  <img src={item.imageUrl} alt={item.name} className="quick-pick-img" />
+                ) : (
+                  <div className="quick-pick-img quick-pick-cover"><ListMusic size={22} /></div>
+                )}
                 <span className="quick-pick-title">{item.name}</span>
                 <button
                   className="quick-pick-play"
                   onClick={(e) => handleQuickPickPlay(e, item)}
-                  title={`Çal: ${item.name}`}
+                  title={`${t('common.play')}: ${item.name}`}
                 >
                   <Play size={20} fill="#000" style={{ marginLeft: '2px' }} />
                 </button>
@@ -178,39 +360,36 @@ export default function HomeView({
             ))}
           </div>
         ) : (
-          <div style={{ color: '#888', fontSize: '14px', padding: '12px 0' }}>
-            Jellyfin müzik kütüphanenizde parça bulunamadı.
-          </div>
+          <div className="home-empty-text">{t('home.emptyLibrary')}</div>
         )}
       </div>
 
-      {window.electronAPI?.selectLocalFolder && (
-        <div style={{ background: localTracks.length > 0 ? 'rgba(30,215,96,0.08)' : 'rgba(255,255,255,0.04)', border: `1px solid ${localTracks.length > 0 ? 'rgba(30,215,96,0.2)' : 'rgba(255,255,255,0.08)'}`, borderRadius: '12px', padding: '14px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display:'flex', alignItems:'center', gap:'10px' }}>
-            <HardDrive size={18} color={localTracks.length > 0 ? '#1ed760' : '#a7a7a7'} />
-            <div>
-              <div style={{ fontWeight:700, fontSize:'13px' }}>{localFolder ? `Yerel: ${localFolder.split(/[/\\]/).pop()}` : 'Yerel Müzik Klasörü'}</div>
-              <div style={{ fontSize:'11px', color:'#a7a7a7' }}>{localFolder ? (isScanningLocal ? 'Taranıyor...' : `${localTracks.length} parça • Jellyfin ile birlikte çalınabilir`) : 'Jellyfin yanında yerel klasör de ekleyebilirsin'}</div>
-            </div>
-          </div>
-          <button className={`tag-btn ${localFolder ? '' : 'active'}`} onClick={onSelectLocalFolder} style={{ display:'flex', alignItems:'center', gap:'6px' }}><FolderOpen size={14} /> {localFolder ? 'Değiştir' : 'Klasör Ekle'}</button>
-        </div>
-      )}
+      {window.electronAPI?.selectLocalFolder && renderPublicFolderCard()}
+
       {localTracks.length > 0 && (
         <div>
           <div className="section-header">
-            <h2 className="section-title">📁 Yerel Klasör</h2>
-            <span style={{ fontSize:'11px', color:'#a7a7a7' }}>{localFolder}</span>
+            <h2 className="section-title"><HardDrive size={17} /> {t('home.localSection')}</h2>
+            <span className="section-header-sub" title={localFolder}>{localFolder}</span>
           </div>
-          <TrackTable tracks={localTracks.slice(0, 8)} showCover={false} onSelectArtist={() => {}} onSelectAlbum={() => {}} />
-          {localTracks.length > 8 && <div style={{ fontSize:'11px', color:'#888', marginTop:'8px' }}>+ {localTracks.length - 8} parça daha - tümü için “Kitaplığın” → Yerel sekmesi</div>}
+          <TrackTable
+            tracks={localTracks.slice(0, 8)}
+            showCover={true}
+            onSelectArtist={onSelectArtist}
+            onSelectAlbum={onSelectAlbum}
+          />
+          {localTracks.length > 8 && (
+            <div style={{ fontSize: '12px', color: 'var(--color-text-subdued)', marginTop: '8px' }}>
+              {t('home.moreTracks', { count: localTracks.length - 8 })}
+            </div>
+          )}
         </div>
       )}
 
       {albums.length > 0 && (
         <div>
           <div className="section-header">
-            <h2 className="section-title">Öne Çıkan Albümler</h2>
+            <h2 className="section-title">{t('home.featuredAlbums')}</h2>
           </div>
           <div className="cards-grid">
             {albums.slice(0, 6).map((album) => (
@@ -219,9 +398,12 @@ export default function HomeView({
                 album={album}
                 onClick={() => onSelectAlbum(album)}
                 onPlay={() => {
-                  const aTracks = tracks.filter(t => t.albumId === album.id || t.album === album.name);
+                  const aTracks = allTracks.filter(t =>
+                    (album.id && t.albumId === album.id)
+                    || (t.album && album.name && t.album.trim().toLocaleLowerCase('tr-TR') === album.name.trim().toLocaleLowerCase('tr-TR'))
+                  );
                   if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
-                  else if (tracks.length > 0) playTrack(tracks[0], tracks, 0);
+                  else if (allTracks.length > 0) playTrack(allTracks[0], allTracks, 0);
                 }}
               />
             ))}
@@ -232,7 +414,7 @@ export default function HomeView({
       {artists.length > 0 && (
         <div>
           <div className="section-header">
-            <h2 className="section-title">Popüler Sanatçılar</h2>
+            <h2 className="section-title">{t('home.popularArtists')}</h2>
           </div>
           <div className="cards-grid">
             {artists.slice(0, 6).map((artist) => (
@@ -241,9 +423,12 @@ export default function HomeView({
                 artist={artist}
                 onClick={() => onSelectArtist(artist)}
                 onPlay={() => {
-                  const aTracks = tracks.filter(t => t.artistId === artist.id || t.artist === artist.name);
+                  const aTracks = allTracks.filter(t =>
+                    (artist.id && t.artistId === artist.id)
+                    || (t.artist && artist.name && t.artist.trim().toLocaleLowerCase('tr-TR') === artist.name.trim().toLocaleLowerCase('tr-TR'))
+                  );
                   if (aTracks.length > 0) playTrack(aTracks[0], aTracks, 0);
-                  else if (tracks.length > 0) playTrack(tracks[0], tracks, 0);
+                  else if (allTracks.length > 0) playTrack(allTracks[0], allTracks, 0);
                 }}
               />
             ))}
@@ -254,33 +439,51 @@ export default function HomeView({
       {recommendations.length > 0 && (
         <div>
           <div className="section-header">
-            <h2 className="section-title">✨ Sizin İçin Önerilenler</h2>
-            <button className="tag-btn" onClick={() => {
-              if (recommendations.length > 0) playTrack(recommendations[0], recommendations, 0);
-            }}>Tümünü Çal</button>
+            <h2 className="section-title"><Sparkles size={17} /> {t('home.recommended')}</h2>
+            <button
+              className="tag-btn"
+              onClick={() => {
+                if (recommendations.length > 0) playTrack(recommendations[0], recommendations, 0);
+              }}
+            >
+              <Play size={13} /> {t('common.playAll')}
+            </button>
           </div>
           <div className="cards-grid">
-            {recommendations.map(t => (
-              <div key={`rec-${t.id}`} className="media-card" onClick={() => playTrack(t, recommendations, recommendations.indexOf(t))}>
+            {recommendations.map((rec, idx) => (
+              <div
+                key={`rec-${rec.id}`}
+                className="media-card"
+                onClick={() => playTrack(rec, recommendations, idx)}
+              >
                 <div className="card-img-wrapper">
-                  <img src={t.imageUrl || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400'} alt={t.title} className="card-img" />
-                  <button className="card-play-btn" onClick={(e) => { e.stopPropagation(); playTrack(t, recommendations, recommendations.indexOf(t)); }}><Play size={18} fill="#000" /></button>
+                  <img src={rec.imageUrl || DEFAULT_COVER} alt={rec.title} className="card-img" />
+                  <button
+                    className="card-play-btn"
+                    onClick={(e) => { e.stopPropagation(); playTrack(rec, recommendations, idx); }}
+                  >
+                    <Play size={18} fill="#000" />
+                  </button>
                 </div>
-                <div className="card-title">{t.title}</div>
-                <div className="card-subtitle">{t.artist} • <span style={{ color:'#1ed760' }}>{t.reason}</span></div>
+                <div className="card-title">{rec.title}</div>
+                <div className="card-subtitle">
+                  {rec.artist} • <span style={{ color: 'var(--color-primary)' }}>
+                    {lang === 'tr' ? rec.reason : t('home.smartRecommended')}
+                  </span>
+                </div>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {tracks.length > 0 && (
+      {serverTracks.length > 0 && (
         <div>
           <div className="section-header">
-            <h2 className="section-title">Son Eklenen Parçalar</h2>
+            <h2 className="section-title">{t('home.recentlyAdded')}</h2>
           </div>
           <TrackTable
-            tracks={tracks.slice(0, 10)}
+            tracks={serverTracks.slice(0, 10)}
             showCover={true}
             onSelectArtist={onSelectArtist}
             onSelectAlbum={onSelectAlbum}
