@@ -56,9 +56,26 @@ jobs:
       - name: Build renderer (Vite)
         run: npm run build:vite
 
-      - name: Build & publish Windows installer
-        run: npx electron-builder --win --publish always
+      - name: Build Windows installer
+        run: npx electron-builder --win --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Publish GitHub release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          EP_GH_IGNORE_TIME: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $exe = "dist-electron/Muse-Setup-$version.exe"
+          $blockmap = "$exe.blockmap"
+          $latest = "dist-electron/latest.yml"
+          foreach ($f in @($exe, $blockmap, $latest)) {
+            if (-not (Test-Path $f)) { throw "Missing release asset: $f" }
+          }
+          gh release create $tag $exe $blockmap $latest --draft --title "Muse v$version" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release publish failed" }

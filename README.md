@@ -149,7 +149,7 @@ npm run build
 npm run build:vite && npx electron-builder --win --dir
 ```
 
-Derleme tamamlandığında `dist-electron/` içinde `Muse Setup <sürüm>.exe` (NSIS), `latest.yml` ve `win-unpacked/Muse.exe` (portable, `icon_v2.ico` ile) hazır olur.
+Derleme tamamlandığında `dist-electron/` içinde `Muse-Setup-<sürüm>.exe` (NSIS), `.exe.blockmap`, `latest.yml` ve `win-unpacked/Muse.exe` (portable, `icon_v2.ico` ile) hazır olur.
 
 > **Otomatik yayın:** `master` dalına push yapıldığında GitHub Actions aynı paketi derleyip GitHub Releases'e yayınlar; kurulu uygulamalar bir sonraki kontrolünde güncellemeyi otomatik indirir. Yerel derleme için `npm run build` yeterlidir (yayınlamaz).
 >
@@ -189,7 +189,7 @@ muse/
 │   └── main.jsx            # Auth > Settings > Toast > Playlist > Player provider zinciri
 ├── .github/
 │   └── workflows/
-│       └── release.yml     # master push -> otomatik build + GitHub Release (latest.yml dahil)
+│       └── release.yml     # master push -> otomatik build + gh release ile GitHub Release (exe, blockmap, latest.yml)
 ├── package.json            # v1.6.1, electron-builder 26.18.0, publish github (releaseType: release), NSIS (createDesktopShortcut: always), asarUnpack (ffmpeg-static), fileAssociations
 ├── vite.config.js
 └── README.md
@@ -199,7 +199,7 @@ muse/
 
 ## 🆕 Yenilikler
 
-- **v1.6.1** - Kurulum çökmesi düzeltildi (`electron-builder` 25.1.8 → 26.18.0; per-user NSIS `System.dll` 0xc0000005 hatası), otomatik güncelleme “Yeniden Başlat” sessiz kurulum + otomatik yeniden açılış (`quitAndInstall(true, true)`), masaüstü kısayolu garanti (`createDesktopShortcut: "always"`, kurulumda/ilk açılışta otomatik onarım ve Ayarlar > Masaüstü kısayolu butonu), kurulum/uninstall simgeleri
+- **v1.6.1** - Kurulum çökmesi düzeltildi (`electron-builder` 25.1.8 → 26.18.0; per-user NSIS `System.dll` 0xc0000005 hatası), CI yayını `gh release` ile (draft → publish, paralel publisher yarışı yok, `Muse-Setup-<sürüm>.exe`), otomatik güncelleme “Yeniden Başlat” sessiz kurulum + otomatik yeniden açılış (`quitAndInstall(true, true)`), masaüstü kısayolu garanti (`createDesktopShortcut: "always"`, kurulumda/ilk açılışta otomatik onarım ve Ayarlar > Masaüstü kısayolu butonu), kurulum/uninstall simgeleri
 - **v1.6.0** - Kapsamlı yerel müzik kütüphanesi (etiketler, kapaklar, önbellek, izleme, CUE), çalma listeleri + M3U, akıllı listeler, kuyruk düzenleme, toplu işlemler, oturum geri yükleme, kısayollar, uyku zamanlayıcısı, gapless/crossfade, ReplayGain, Web Audio EQ + çıkış cihazı, görselleştirici, yerel/gömülü şarkı sözleri, Last.fm scrobble, istatistik ekranı, benzer parçalarla otomatik devam, sürükle-bırak, "birlikte aç", etiket düzenleme + toplu yeniden adlandırma, ffmpeg dönüştürme, yedekleme, 4 tema, TR/EN dil, sanal kaydırmalı tablo, gelişmiş arama ve filtreler
 - **v1.5.0** - Otomatik GitHub Release CI (`release.yml` + `releaseType: release`), sağlam otomatik güncelleme bildirimi (“Yeniden Başlat”) ve manuel güncelleme kontrolü, albüm kapağı yetkilendirme düzeltmesi (`api_key`), çalma listesi şarkılarının yüklenmesi, sanatçı/albüm gezinme düzeltmeleri, Jellyfin lirik normalizasyonu, Range destekli yerel/çevrimdışı ses akışı, yerel kütüphane sekmesi + arama, mini player düzeni
 - **v1.4.1** - Tray/Window `icon_v2.ico` fix (`extraResources`), `HomeView` yerel klasör Jellyfin ile birlikte görünür

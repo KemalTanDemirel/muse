@@ -176,7 +176,8 @@
     ],
     "win": {
       "target": "nsis",
-      "icon": "icon_v2.ico"
+      "icon": "icon_v2.ico",
+      "artifactName": "Muse-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
