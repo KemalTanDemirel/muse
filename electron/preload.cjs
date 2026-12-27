@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // App settings / backup / Last.fm
   getAppSettings: () => ipcRenderer.invoke('app-get-settings'),
   setStartup: (enabled) => ipcRenderer.invoke('app-set-startup', enabled),
+  ensureDesktopShortcut: () => ipcRenderer.invoke('app-ensure-desktop-shortcut'),
   registerFileAssociations: () => ipcRenderer.invoke('app-register-file-associations'),
   exportBackup: (data) => ipcRenderer.invoke('backup-export', data),
   importBackup: () => ipcRenderer.invoke('backup-import'),

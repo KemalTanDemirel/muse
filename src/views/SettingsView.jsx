@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   Palette, Languages, SlidersHorizontal, Radio, MonitorSpeaker, FolderOpen, RefreshCw,
   FileAudio, Keyboard, Database, Download, Upload, Info, HardDrive, Check, Loader2,
-  AlertCircle, Trash2, Link2, Unlink, Power, Disc3
+  AlertCircle, Trash2, Link2, Unlink, Power, Disc3, Monitor
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
@@ -36,6 +36,7 @@ export default function SettingsView({
   const hasElectron = !!window.electronAPI?.isElectron;
   const [appInfo, setAppInfo] = useState(null);
   const [startupBusy, setStartupBusy] = useState(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
   const [assocBusy, setAssocBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [lastFmBusy, setLastFmBusy] = useState(false);
@@ -83,6 +84,20 @@ export default function SettingsView({
       showToast(e.message || t('settings.startupError'), 'error');
     } finally {
       setStartupBusy(false);
+    }
+  };
+
+  const handleCreateShortcut = async () => {
+    if (!window.electronAPI?.ensureDesktopShortcut || shortcutBusy) return;
+    setShortcutBusy(true);
+    try {
+      const res = await window.electronAPI.ensureDesktopShortcut();
+      if (res?.success) showToast(t('settings.desktopShortcutDone'), 'success');
+      else showToast(res?.error || t('settings.desktopShortcutError'), 'error');
+    } catch (e) {
+      showToast(e.message || t('settings.desktopShortcutError'), 'error');
+    } finally {
+      setShortcutBusy(false);
     }
   };
 
@@ -520,6 +535,21 @@ export default function SettingsView({
               />
               <span className="switch-track" />
             </label>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-text">
+              <div className="settings-row-label"><Monitor size={15} /> {t('settings.desktopShortcut')}</div>
+              <div className="settings-row-desc">{t('settings.desktopShortcutDesc')}</div>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary btn-inline"
+              onClick={handleCreateShortcut}
+              disabled={!hasElectron || shortcutBusy}
+            >
+              {shortcutBusy ? <Loader2 size={14} className="spin" /> : <Monitor size={14} />} {t('settings.desktopShortcutBtn')}
+            </button>
           </div>
 
           <div className="settings-row">
