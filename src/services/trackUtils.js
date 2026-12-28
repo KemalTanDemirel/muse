@@ -9,6 +9,40 @@ export function hashString(str) {
   return h.toString(36);
 }
 
+const TRACK_SOURCES = ['jellyfin', 'local', 'radio', 'archive', 'audius'];
+
+/**
+ * Concrete source of a track. Legacy tracks have no `source` field:
+ * local files are detected via isLocal / local-audio:// streamUrl, everything
+ * else is treated as Jellyfin. New sources (radio/archive/audius) set `source` explicitly.
+ */
+export function getTrackSource(track) {
+  if (TRACK_SOURCES.includes(track?.source)) return track.source;
+  if (track && (track.isLocal || String(track.streamUrl || '').startsWith('local-audio://'))) return 'local';
+  return 'jellyfin';
+}
+
+/** Jellyfin server tracks (the default legacy source). */
+export function isJellyfinTrack(track) {
+  return getTrackSource(track) === 'jellyfin';
+}
+
+/** Local files: legacy isLocal tracks and anything played from local-audio://. */
+export function isLocalTrack(track) {
+  return getTrackSource(track) === 'local';
+}
+
+/** Live radio stream (source 'radio') or any track explicitly marked isLive. */
+export function isLiveTrack(track) {
+  return !!track && (track.isLive === true || getTrackSource(track) === 'radio');
+}
+
+/** Online-only streaming sources (not Jellyfin, not local files). */
+export function isOnlineTrack(track) {
+  const source = getTrackSource(track);
+  return source === 'radio' || source === 'archive' || source === 'audius';
+}
+
 /**
  * Compact track snapshot for localStorage (session, playlists, stats)
  * Strips large/heavy fields such as lyrics, ambient colors and search scores.
@@ -40,6 +74,8 @@ export function compactTrack(track) {
     replayGainTrackPeak: track.replayGainTrackPeak ?? null,
     replayGainAlbumGain: track.replayGainAlbumGain ?? null,
     isLocal: !!track.isLocal,
+    source: getTrackSource(track),
+    isLive: !!track.isLive,
     localPath: track.localPath || '',
     relativePath: track.relativePath || '',
     unsupported: !!track.unsupported,
@@ -47,6 +83,14 @@ export function compactTrack(track) {
     cueEnd: track.cueEnd ?? null,
     hasCue: !!track.hasCue,
     addedAt: track.addedAt || 0,
+    // Radio / online metadata needed by favorites and recent lists
+    stationUuid: track.stationUuid || '',
+    country: track.country || '',
+    countryCode: track.countryCode || '',
+    language: track.language || '',
+    homepage: track.homepage || '',
+    permalink: track.permalink || '',
+    licenseUrl: track.licenseUrl || '',
   };
 }
 
@@ -192,10 +236,6 @@ export function mergeArtists(serverArtists, localArtists) {
     result.push(local);
   }
   return result;
-}
-
-export function isLocalTrack(track) {
-  return !!(track && (track.isLocal || String(track.streamUrl || '').startsWith('local-audio://')));
 }
 
 export function getTrackKey(track) {

@@ -55,6 +55,8 @@ const AUDIO_EXTS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.opus', '.m4a', '.
 const UNSUPPORTED_LOCAL_EXTS = new Set(['.wma', '.ape', '.aiff', '.aif', '.wv', '.mpc', '.mka', '.dsf', '.dff', '.m4b', '.alac']);
 const ALL_LOCAL_EXTS = new Set([...AUDIO_EXTS, ...UNSUPPORTED_LOCAL_EXTS]);
 const OFFLINE_AUDIO_EXTS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.wma', '.mp4', '.webm', '.audio']);
+const MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024;
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif']);
 const COVER_FILE_NAMES = ['cover.jpg', 'cover.jpeg', 'cover.png', 'folder.jpg', 'folder.jpeg', 'folder.png', 'front.jpg', 'front.png', 'album.jpg', 'albumart.jpg'];
 
@@ -140,8 +142,53 @@ function saveOfflineMetadata(meta) {
   fs.writeFileSync(getOfflineMetadataPath(), JSON.stringify(meta, null, 2), 'utf8');
 }
 
-function isValidTrackId(id) {
+function isLegacyTrackId(id) {
   return typeof id === 'string' && /^[a-zA-Z0-9-_]{4,64}$/.test(id);
+}
+
+function isValidTrackId(id) {
+  if (typeof id !== 'string' || !id) return false;
+  if (isLegacyTrackId(id)) return true;
+  // Online sources (v1.7): "archive:<identifier>:<file...>" or "audius:<id>".
+  // File names may contain '/', '?', '..', etc.; ids are never used as paths
+  // (offline files use a sanitized name + hash), only as map keys.
+  if (id.length > 500) return false;
+  if (!/^(archive|audius):.+$/.test(id)) return false;
+  if (/[\x00-\x1f\x7f]/.test(id)) return false;
+  return true;
+}
+
+function sanitizeFileName(name) {
+  let out = String(name || '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  if (out.length > 120) out = out.slice(0, 120).replace(/[.\s]+$/g, '');
+  if (out && WINDOWS_RESERVED_NAMES.test(out)) out = `${out}_`;
+  return out;
+}
+
+function onlineIdHash(trackId) {
+  return crypto.createHash('sha1').update(String(trackId)).digest('hex').slice(0, 10);
+}
+
+// File-name base for an offline track. Legacy Jellyfin ids keep using the id itself;
+// online ids (containing ':' or spaces) get a readable sanitized name + short hash.
+function offlineFileBase(trackId, track) {
+  const raw = String(trackId);
+  if (isLegacyTrackId(raw)) return raw;
+  const hash = onlineIdHash(raw);
+  let nice = '';
+  if (track && (track.artist || track.title)) {
+    nice = sanitizeFileName(`${track.artist || ''} - ${track.title || ''}`.replace(/^[\s-]+/, ''));
+  }
+  return `${nice || 'track'}_${hash}`;
+}
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0' || /^127\./.test(host);
 }
 
 function isInsideDir(filePath, dir) {
@@ -627,12 +674,20 @@ function findOfflineFile(trackId) {
   }
   try {
     const files = fs.readdirSync(dir);
-    const lower = String(trackId).toLowerCase();
-    const match = files.find(f => f.toLowerCase().startsWith(lower + '.'));
-    if (match) return path.join(dir, match);
+    if (isLegacyTrackId(trackId)) {
+      const lower = String(trackId).toLowerCase();
+      const match = files.find(f => f.toLowerCase().startsWith(lower + '.'));
+      if (match) return path.join(dir, match);
+    } else {
+      const suffix = `_${onlineIdHash(trackId)}.`;
+      const match = files.find(f => f.toLowerCase().includes(suffix));
+      if (match) return path.join(dir, match);
+    }
   } catch {}
-  const legacy = path.join(dir, `${trackId}.audio`);
-  if (fs.existsSync(legacy)) return legacy;
+  if (isLegacyTrackId(trackId)) {
+    const legacy = path.join(dir, `${trackId}.audio`);
+    if (fs.existsSync(legacy)) return legacy;
+  }
   return null;
 }
 
@@ -1710,28 +1765,71 @@ ipcMain.handle('track-download', async (_event, track) => {
     if (!track?.id || !track?.streamUrl) throw new Error('Invalid track data');
     if (!isValidTrackId(track.id)) throw new Error('Invalid track ID format');
     let parsedUrl;
-    try { parsedUrl = new URL(track.streamUrl); } catch { throw new Error('Invalid stream URL'); }
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Unsupported protocol');
+    try { parsedUrl = new URL(track.streamUrl); } catch { throw new Error('Geçersiz akış adresi'); }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Geçersiz akış adresi');
+    // SSRF hygiene: online-source downloads must not target loopback hosts.
+    // User-configured Jellyfin servers (LAN) keep working, including localhost setups.
+    const source = track.source || 'jellyfin';
+    if (source !== 'jellyfin' && source !== 'local' && isLoopbackHost(parsedUrl.hostname)) {
+      throw new Error('Geçersiz akış adresi');
+    }
 
     const offlineDir = getOfflineDir();
+    const base = offlineFileBase(track.id, track);
     const response = await fetch(track.streamUrl, { headers: { 'Accept-Encoding': 'identity' } });
+    // Re-check the final URL after redirects against loopback hosts (SSRF hygiene)
+    if (source !== 'jellyfin' && source !== 'local') {
+      try {
+        const finalUrl = new URL(response.url || track.streamUrl);
+        if (isLoopbackHost(finalUrl.hostname)) {
+          try { await response.body?.cancel?.(); } catch {}
+          throw new Error('Geçersiz akış adresi');
+        }
+      } catch (err) {
+        if (err?.message === 'Geçersiz akış adresi') throw err;
+      }
+    }
     if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}: ${response.statusText}`);
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (contentLength && contentLength > MAX_DOWNLOAD_BYTES) throw new Error('Dosya çok büyük (en fazla 300 MB)');
 
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length < 1024) throw new Error('Downloaded file is too small, likely an error response');
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Download failed: empty response');
+    const tmpExt = '.part';
+    tmpPath = path.join(offlineDir, `${base}.${Date.now()}-${process.pid}${tmpExt}`);
+    if (!isInsideDir(tmpPath, offlineDir)) throw new Error('Invalid file path');
+    const fd = fs.openSync(tmpPath, 'w');
+    let total = 0;
+    let head = Buffer.alloc(0);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        total += chunk.length;
+        if (total > MAX_DOWNLOAD_BYTES) {
+          try { await reader.cancel(); } catch {}
+          throw new Error('Dosya çok büyük (en fazla 300 MB)');
+        }
+        if (head.length < 64) head = Buffer.concat([head, chunk.subarray(0, 64 - head.length)]);
+        fs.writeSync(fd, chunk);
+      }
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+    if (total < 1024) throw new Error('Downloaded file is too small, likely an error response');
 
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
-    const ext = sniffAudioExt(buffer) || extFromContentType(contentType) || extFromContainer(track.container) || '.mp3';
-    const filePath = path.join(offlineDir, `${track.id}${ext}`);
+    const ext = sniffAudioExt(head) || extFromContentType(contentType) || extFromContainer(track.container) || '.mp3';
+    const filePath = path.join(offlineDir, `${base}${ext}`);
+    if (!isInsideDir(filePath, offlineDir)) throw new Error('Invalid file path');
 
-    tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, buffer);
     fs.renameSync(tmpPath, filePath);
     tmpPath = null;
 
     try {
       fs.readdirSync(offlineDir)
-        .filter(f => f.startsWith(`${track.id}.`) && f !== path.basename(filePath))
+        .filter(f => f.startsWith(`${base}.`) && f !== path.basename(filePath))
         .forEach(f => { try { fs.unlinkSync(path.join(offlineDir, f)); } catch {} });
     } catch {}
 
@@ -1751,9 +1849,11 @@ ipcMain.handle('track-download', async (_event, track) => {
       imageUrl: track.imageUrl || '',
       streamUrl: track.streamUrl,
       container: track.container || '',
+      source: track.source || '',
+      licenseUrl: track.licenseUrl || '',
       downloadedAt: Date.now(),
       localPath: filePath,
-      fileSize: buffer.length,
+      fileSize: total,
     };
     saveOfflineMetadata(meta);
     return { success: true, track: meta[track.id] };
@@ -1787,11 +1887,13 @@ ipcMain.handle('track-delete-offline', (_event, trackId) => {
     if (!isValidTrackId(trackId)) return { success: false, error: 'Invalid track ID' };
     const offlineDir = getOfflineDir();
     const meta = readOfflineMetadata();
-    const filePath = findOfflineFile(trackId) || path.join(offlineDir, `${trackId}.audio`);
+    const legacy = isLegacyTrackId(trackId);
+    const hashSuffix = legacy ? null : `_${onlineIdHash(trackId)}.`;
+    const filePath = findOfflineFile(trackId) || (legacy ? path.join(offlineDir, `${trackId}.audio`) : null);
     if (filePath && !isInsideDir(filePath, offlineDir)) return { success: false, error: 'Forbidden' };
     if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
     try {
-      fs.readdirSync(offlineDir).filter(f => f.startsWith(trackId + '.')).forEach(f => {
+      fs.readdirSync(offlineDir).filter(f => legacy ? f.startsWith(trackId + '.') : f.toLowerCase().includes(hashSuffix)).forEach(f => {
         const p = path.join(offlineDir, f);
         if (fs.existsSync(p) && p !== filePath) try { fs.unlinkSync(p); } catch {}
       });

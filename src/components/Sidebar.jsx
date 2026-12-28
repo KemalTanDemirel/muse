@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   Home, Search, Library, Heart, Download, ListMusic, BarChart3, Settings,
-  Clock, Sparkles, Disc3, Calendar, History
+  Clock, Sparkles, Disc3, Calendar, History, Radio, Compass
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { useSettings } from '../context/SettingsContext';
@@ -82,6 +82,22 @@ export default function Sidebar({
         >
           <Search size={20} />
           <span>{t('nav.search')}</span>
+        </button>
+
+        <button
+          className={`nav-item ${currentView === 'radio' ? 'active' : ''}`}
+          onClick={() => handleNav('radio')}
+        >
+          <Radio size={20} />
+          <span>{t('nav.radio')}</span>
+        </button>
+
+        <button
+          className={`nav-item ${currentView === 'discover' ? 'active' : ''}`}
+          onClick={() => handleNav('discover')}
+        >
+          <Compass size={20} />
+          <span>{t('nav.discover')}</span>
         </button>
 
         <button

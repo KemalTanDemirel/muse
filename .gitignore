@@ -26,3 +26,6 @@ dist-ssr
 
 # Offline downloaded songs cache (local user files)
 offline_music
+
+# Local agent tooling (apex plan files)
+.opencode/

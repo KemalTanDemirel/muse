@@ -12,7 +12,7 @@ import { parseLrc } from '../services/lyrics';
 import { useToast } from './ToastContext';
 import { useSettings } from './SettingsContext';
 import { getRecommendations } from '../services/recommendation';
-import { compactTrack, compactTracks } from '../services/trackUtils';
+import { compactTrack, compactTracks, isLocalTrack, isJellyfinTrack, isLiveTrack, isOnlineTrack } from '../services/trackUtils';
 import { emitAppEvent, APP_EVENTS } from '../services/events';
 
 const PlayerContext = createContext(null);
@@ -35,10 +35,6 @@ function getTrackDuration(track) {
     return Math.max(0, getCueEnd(track) - getCueStart(track));
   }
   return Math.max(0, Number(track.duration) || 0);
-}
-
-function isLocalTrack(track) {
-  return !!(track && (track.isLocal || String(track.streamUrl || '').startsWith('local-audio://')));
 }
 
 function computeReplayGain(track, mode) {
@@ -87,12 +83,21 @@ export function PlayerProvider({ children }) {
   const [sleepTimer, setSleepTimerState] = useState({ mode: 'off', endsAt: null, minutes: 0 });
   const [sleepRemaining, setSleepRemaining] = useState(0);
 
-  const audioRef = useRef(null);
-  if (!audioRef.current) {
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audioRef.current = audio;
+  // Two audio elements: `direct` bypasses Web Audio (live/online streams and
+  // EQ-off playback), `graph` is the only element ever connected to
+  // createMediaElementSource (permanent routing, requires CORS-safe sources).
+  const directAudioRef = useRef(null);
+  const graphAudioRef = useRef(null);
+  if (!directAudioRef.current) {
+    const a = new Audio();
+    a.preload = 'auto';
+    directAudioRef.current = a;
+    const g = new Audio();
+    g.preload = 'auto';
+    graphAudioRef.current = g;
   }
+  const audioRef = useRef(null);
+  if (!audioRef.current) audioRef.current = directAudioRef.current;
 
   // Live refs (avoid stale closures in global audio/keyboard handlers)
   const currentTrackRef = useRef(currentTrack);
@@ -155,7 +160,8 @@ export function PlayerProvider({ children }) {
     const base = mutedRef.current ? 0 : volumeRef.current;
     const mult = rgGainRef.current * fadeMultiplierRef.current;
     const graph = graphRef.current;
-    if (graph?.connected) {
+    const graphActive = !!(graph?.connected && audio === graphAudioRef.current);
+    if (graphActive) {
       audio.volume = base;
       try { graph.preamp.gain.value = mult; } catch {}
     } else {
@@ -163,13 +169,29 @@ export function PlayerProvider({ children }) {
     }
   }, []);
 
+  // Switch the active audio element. The non-selected element is paused and
+  // cleared so two streams can never play at once.
+  const selectAudioElement = useCallback((useGraph) => {
+    const next = useGraph ? graphAudioRef.current : directAudioRef.current;
+    const prev = audioRef.current;
+    audioRef.current = next;
+    if (prev && prev !== next) {
+      try { prev.pause(); } catch {}
+      try { prev.removeAttribute('src'); prev.load(); } catch {}
+    }
+    return next;
+  }, []);
+
   const ensureAudioGraph = useCallback(() => {
     if (graphRef.current?.connected) return graphRef.current;
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return null;
+      // Only ever bind the graph to its dedicated element; direct playback stays untouched.
+      const graphAudio = graphAudioRef.current;
+      if (!graphAudio) return null;
       const ctx = new Ctx();
-      const source = ctx.createMediaElementSource(audioRef.current);
+      const source = ctx.createMediaElementSource(graphAudio);
       const preamp = ctx.createGain();
       preamp.gain.value = 1;
       const filters = EQ_FREQS.map((freq, i) => {
@@ -200,11 +222,14 @@ export function PlayerProvider({ children }) {
   }, []);
 
   const getAnalyser = useCallback(() => {
-    if (graphRef.current?.analyser) return graphRef.current.analyser;
+    const audio = audioRef.current;
+    if (graphRef.current?.analyser && audio === graphAudioRef.current) return graphRef.current.analyser;
     try {
-      const audio = audioRef.current;
       if (typeof audio.captureStream !== 'function') return null;
-      if (!tapRef.current) {
+      if (!tapRef.current || tapRef.current.audio !== audio) {
+        if (tapRef.current?.ctx) {
+          try { tapRef.current.ctx.close().catch(() => {}); } catch {}
+        }
         const Ctx = window.AudioContext || window.webkitAudioContext;
         if (!Ctx) return null;
         const stream = audio.captureStream();
@@ -214,7 +239,7 @@ export function PlayerProvider({ children }) {
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.82;
         source.connect(analyser);
-        tapRef.current = { ctx, source, analyser, stream };
+        tapRef.current = { ctx, source, analyser, stream, audio };
       }
       if (tapRef.current.ctx.state === 'suspended') tapRef.current.ctx.resume().catch(() => {});
       return tapRef.current.analyser;
@@ -261,7 +286,7 @@ export function PlayerProvider({ children }) {
     const now = Date.now();
     if (isPlayingRef.current && currentTrackRef.current) {
       const delta = Math.min(30, Math.max(0, (now - lastListeningTickRef.current) / 1000));
-      if (delta > 0.5) {
+      if (delta > 0.5 && !isOnlineTrack(currentTrackRef.current)) {
         Storage.addListeningTime(currentTrackRef.current, Math.round(delta));
         try { window.dispatchEvent(new CustomEvent('muse:stats-changed')); } catch {}
       }
@@ -276,6 +301,8 @@ export function PlayerProvider({ children }) {
       Storage.clearSession();
       return;
     }
+    // Live radio sessions are never persisted (a restored stream would be dead).
+    if (isLiveTrack(track)) return;
     const q = queueRef.current;
     const compactQueue = compactTracks(q.slice(0, MAX_SESSION_QUEUE));
     Storage.saveSession({
@@ -291,7 +318,7 @@ export function PlayerProvider({ children }) {
 
   const maybeScrobble = useCallback((relTime, totalDur) => {
     const track = currentTrackRef.current;
-    if (!track || playCountedRef.current) return;
+    if (!track || isOnlineTrack(track) || playCountedRef.current) return;
     const dur = totalDur > 0 ? totalDur : getTrackDuration(track);
     const threshold = dur > 0 ? Math.min(240, Math.max(10, dur * 0.5)) : 30;
     if (relTime < threshold) return;
@@ -320,7 +347,7 @@ export function PlayerProvider({ children }) {
     playCountedRef.current = false;
     flushListeningTime();
     const track = currentTrackRef.current;
-    if (isConnected && track && !isLocalTrack(track)) {
+    if (isConnected && track && isJellyfinTrack(track)) {
       reportPlaybackStopped(serverUrl, token, track.id, getTrackDuration(track));
     }
   }, [flushListeningTime, isConnected, serverUrl, token]);
@@ -357,9 +384,10 @@ export function PlayerProvider({ children }) {
       emitAppEvent(APP_EVENTS.CONVERT_TRACK, { tracks: [track] });
       return;
     }
-    const audio = audioRef.current;
+    const prevAudio = audioRef.current;
     const requestId = ++playRequestRef.current;
     const prevTrack = currentTrackRef.current;
+    const live = isLiveTrack(track);
 
     flushListeningTime();
     hasStartedRef.current = false;
@@ -370,15 +398,24 @@ export function PlayerProvider({ children }) {
     fadeMultiplierRef.current = 1;
 
     if (prevTrack && prevTrack.id !== track.id) {
-      try { audio.pause(); } catch {}
-      if (isConnected && !isLocalTrack(prevTrack)) {
+      try { prevAudio.pause(); } catch {}
+      if (isConnected && isJellyfinTrack(prevTrack)) {
         reportPlaybackStopped(serverUrl, token, prevTrack.id, currentTimeRef.current || 0);
         reportPlaybackProgress(serverUrl, token, prevTrack.id, currentTimeRef.current || 0, true);
       }
     }
 
     const isNewQueue = !!newQueue;
-    if (isNewQueue) {
+    if (live) {
+      // Live radio is always a single-track queue
+      const singleQueue = [track];
+      setQueue(singleQueue);
+      queueRef.current = singleQueue;
+      setQueueIndex(0);
+      queueIndexRef.current = 0;
+      shufflePlayedRef.current = new Set([0]);
+      shuffleHistoryRef.current = [];
+    } else if (isNewQueue) {
       setQueue(newQueue);
       queueRef.current = newQueue;
       setQueueIndex(index);
@@ -414,7 +451,7 @@ export function PlayerProvider({ children }) {
         if (currentTrackRef.current?.id !== track.id || !lrc) return;
         setLyrics(parseLrc(lrc));
       }).catch(() => {});
-    } else if (isConnected && !isLocalTrack(track)) {
+    } else if (isConnected && isJellyfinTrack(track)) {
       getTrackLyrics(serverUrl, token, track.id).then(lrc => {
         if (currentTrackRef.current?.id !== track.id) return;
         if (!lrc) setLyrics([]);
@@ -426,7 +463,7 @@ export function PlayerProvider({ children }) {
     }
 
     let streamSource = track.streamUrl;
-    if (window.electronAPI?.getOfflineAudioUrl && !isLocalTrack(track)) {
+    if (window.electronAPI?.getOfflineAudioUrl && !isLocalTrack(track) && !live) {
       try {
         const offlineUrl = await window.electronAPI.getOfflineAudioUrl(track.id);
         if (offlineUrl) streamSource = offlineUrl;
@@ -438,23 +475,32 @@ export function PlayerProvider({ children }) {
       return;
     }
 
-    const cs = getCueStart(track);
-    const ce = getCueEnd(track);
+    const cs = live ? 0 : getCueStart(track);
+    const ce = live ? 0 : getCueEnd(track);
     cueStartRef.current = cs;
-    cueEndRef.current = ce > cs ? ce : (track.hasCue ? cs + trackDur : 0);
+    cueEndRef.current = live ? 0 : (ce > cs ? ce : (track.hasCue ? cs + trackDur : 0));
     cueEndedGateRef.current = false;
     rgGainRef.current = computeReplayGain(track, settingsRef.current.replayGainMode);
-    applyGains();
 
-    const needsCors = !!graphRef.current || settingsRef.current.eqEnabled;
-    if (needsCors) audio.crossOrigin = 'anonymous';
+    // Online sources (radio/archive/audius) always play on the direct element,
+    // which is never connected to the Web Audio graph. Only Jellyfin/local
+    // tracks use the graph element (with CORS) when EQ is enabled.
+    const online = isOnlineTrack(track);
+    let useGraphAudio = false;
+    if (!online && settingsRef.current.eqEnabled) {
+      const g = graphRef.current?.connected ? graphRef.current : ensureAudioGraph();
+      useGraphAudio = !!g;
+    }
+    const audio = selectAudioElement(useGraphAudio);
+    if (useGraphAudio) audio.crossOrigin = 'anonymous';
     else audio.removeAttribute('crossorigin');
+    applyGains();
 
     audio.dataset.fallbackUrl = track.fallbackUrl || '';
     audio.dataset.streamUrl = track.streamUrl || '';
     audio.dataset.currentStream = streamSource;
     audio.dataset.triedFallback = '0';
-    pendingCueSeekRef.current = { id: track.id, start: cs };
+    pendingCueSeekRef.current = live ? null : { id: track.id, start: cs };
     pendingRestoreRef.current = null;
     audio.src = streamSource;
     audio.load();
@@ -477,11 +523,11 @@ export function PlayerProvider({ children }) {
     };
     attemptPlay(streamSource);
 
-    if (settingsRef.current.crossfadeSeconds > 0 && prevTrack && prevTrack.id !== track.id) {
+    if (!live && settingsRef.current.crossfadeSeconds > 0 && prevTrack && prevTrack.id !== track.id) {
       startFadeIn();
     }
 
-    if (settingsRef.current.lastFmNowPlaying && window.electronAPI?.lastFmNowPlaying) {
+    if (!online && settingsRef.current.lastFmNowPlaying && window.electronAPI?.lastFmNowPlaying) {
       window.electronAPI.lastFmNowPlaying({
         title: track.title,
         artist: track.artist,
@@ -489,7 +535,7 @@ export function PlayerProvider({ children }) {
         duration: Math.round(trackDur || track.duration || 0),
       }).catch(() => {});
     }
-  }, [isConnected, serverUrl, token, t, showToast, applyGains, flushListeningTime, startFadeIn]);
+  }, [isConnected, serverUrl, token, t, showToast, applyGains, flushListeningTime, startFadeIn, ensureAudioGraph, selectAudioElement]);
 
   /* ------------------------------ Queue actions ---------------------------- */
 
@@ -621,6 +667,7 @@ export function PlayerProvider({ children }) {
   }, []);
 
   const nextTrack = useCallback(() => {
+    if (isLiveTrack(currentTrackRef.current)) return false;
     const q = queueRef.current;
     if (q.length === 0) return false;
     const curIdx = queueIndexRef.current;
@@ -677,6 +724,16 @@ export function PlayerProvider({ children }) {
     const track = currentTrackRef.current;
     flushListeningTime();
 
+    if (isLiveTrack(track)) {
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+      updateDiscord(false);
+      clearDiscord();
+      hasStartedRef.current = false;
+      playCountedRef.current = false;
+      return;
+    }
+
     // Sleep timer "at end of track"
     if (sleepTimerRef.current.mode === 'end') {
       setSleepTimerState({ mode: 'off', endsAt: null, minutes: 0 });
@@ -706,7 +763,7 @@ export function PlayerProvider({ children }) {
       if (tryAutoContinueRef.current?.()) return;
       // Queue finished
       const finished = currentTrackRef.current;
-      if (isConnected && finished && !isLocalTrack(finished)) {
+      if (isConnected && finished && isJellyfinTrack(finished)) {
         reportPlaybackStopped(serverUrl, token, finished.id, getTrackDuration(finished));
       }
       setIsPlaying(false);
@@ -721,6 +778,7 @@ export function PlayerProvider({ children }) {
   handleTrackEndedRef.current = handleTrackEnded;
 
   const prevTrack = useCallback(() => {
+    if (isLiveTrack(currentTrackRef.current)) return;
     const audio = audioRef.current;
     if (currentTimeRef.current > 3) {
       try { audio.currentTime = cueStartRef.current; } catch {}
@@ -751,6 +809,7 @@ export function PlayerProvider({ children }) {
   }, [playTrack]);
 
   const seek = useCallback((timeInSeconds) => {
+    if (isLiveTrack(currentTrackRef.current)) return;
     const audio = audioRef.current;
     const total = getDisplayedDuration();
     const clamped = Math.max(0, Math.min(Number(timeInSeconds) || 0, total || Number(timeInSeconds) || 0));
@@ -762,6 +821,7 @@ export function PlayerProvider({ children }) {
   }, [getDisplayedDuration, updateDiscord]);
 
   const seekRelative = useCallback((delta) => {
+    if (isLiveTrack(currentTrackRef.current)) return;
     seek((currentTimeRef.current || 0) + delta);
   }, [seek]);
 
@@ -849,6 +909,8 @@ export function PlayerProvider({ children }) {
 
   const toggleFavorite = useCallback(async (track) => {
     if (!track?.id) return;
+    // Online sources (radio/archive/audius) are not part of Jellyfin/local favorites.
+    if (isOnlineTrack(track)) return;
     const isFav = favoritesRef.current.includes(track.id);
     const newFavs = isFav
       ? favoritesRef.current.filter(id => id !== track.id)
@@ -857,7 +919,7 @@ export function PlayerProvider({ children }) {
     setFavorites(newFavs);
     Storage.saveFavorites(newFavs);
     showToast(isFav ? 'Beğenilenlerden çıkarıldı' : '♥ Beğenilenlere eklendi', isFav ? 'info' : 'success');
-    if (isConnected && !isLocalTrack(track)) {
+    if (isConnected && isJellyfinTrack(track)) {
       apiToggleFavorite(serverUrl, token, userId, track.id, !isFav).catch(() => {});
     }
   }, [isConnected, serverUrl, token, userId, showToast]);
@@ -977,16 +1039,22 @@ export function PlayerProvider({ children }) {
   /* ---------------------- Audio element event listeners -------------------- */
 
   useEffect(() => {
-    const audio = audioRef.current;
+    // Listen on both elements (direct + Web Audio graph); events from the
+    // inactive element are ignored via the active-element check.
+    const elements = [directAudioRef.current, graphAudioRef.current];
 
-    const onPlay = () => {
+    const onPlay = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       setIsPlaying(true);
       isPlayingRef.current = true;
       lastListeningTickRef.current = Date.now();
       updateDiscord(true);
-      if (graphRef.current?.ctx?.state === 'suspended') graphRef.current.ctx.resume().catch(() => {});
+      if (audio === graphAudioRef.current && graphRef.current?.ctx?.state === 'suspended') {
+        graphRef.current.ctx.resume().catch(() => {});
+      }
       const track = currentTrackRef.current;
-      if (isConnected && track && !isLocalTrack(track)) {
+      if (isConnected && track && isJellyfinTrack(track)) {
         if (!hasStartedRef.current) {
           hasStartedRef.current = true;
           reportPlaybackStart(serverUrl, token, track.id);
@@ -996,20 +1064,28 @@ export function PlayerProvider({ children }) {
       }
     };
 
-    const onPause = () => {
+    const onPause = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       setIsPlaying(false);
       isPlayingRef.current = false;
       updateDiscord(false);
       flushListeningTime();
       const track = currentTrackRef.current;
-      if (hasStartedRef.current && isConnected && track && !isLocalTrack(track)) {
+      if (hasStartedRef.current && isConnected && track && isJellyfinTrack(track)) {
         reportPlaybackProgress(serverUrl, token, track.id, currentTimeRef.current, true);
       }
     };
 
-    const onLoadedMetadata = () => {
+    const onLoadedMetadata = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       const track = currentTrackRef.current;
       if (!track) return;
+      if (isLiveTrack(track)) {
+        setDuration(0);
+        return;
+      }
       // CUE: jump to track start once the container metadata is ready
       const cuePending = pendingCueSeekRef.current;
       if (cuePending && cuePending.id === track.id) {
@@ -1034,9 +1110,15 @@ export function PlayerProvider({ children }) {
       else setDuration(track.duration || 0);
     };
 
-    const onDurationChange = () => {
+    const onDurationChange = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       const track = currentTrackRef.current;
       if (!track) return;
+      if (isLiveTrack(track)) {
+        setDuration(0);
+        return;
+      }
       if (cueEndRef.current > cueStartRef.current) {
         setDuration(cueEndRef.current - cueStartRef.current);
       } else if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -1046,9 +1128,17 @@ export function PlayerProvider({ children }) {
       }
     };
 
-    const onTimeUpdate = () => {
+    const onTimeUpdate = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       const abs = audio.currentTime || 0;
       const track = currentTrackRef.current;
+      if (isLiveTrack(track)) {
+        const liveTime = Math.max(0, audio.currentTime || 0);
+        currentTimeRef.current = liveTime;
+        setCurrentTime(liveTime);
+        return;
+      }
       const cs = cueStartRef.current;
       const ce = cueEndRef.current;
       const rel = Math.max(0, abs - cs);
@@ -1084,7 +1174,9 @@ export function PlayerProvider({ children }) {
       maybeScrobble(shown, total);
     };
 
-    const onEnded = () => {
+    const onEnded = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       if (cueEndRef.current > cueStartRef.current) {
         // CUE tracks are stopped manually at cueEnd by onTimeUpdate
         return;
@@ -1092,7 +1184,9 @@ export function PlayerProvider({ children }) {
       handleTrackEndedRef.current?.();
     };
 
-    const onError = () => {
+    const onError = (e) => {
+      const audio = e.currentTarget;
+      if (audio !== audioRef.current) return;
       const err = audio.error;
       const track = currentTrackRef.current;
       setIsPlaying(false);
@@ -1107,7 +1201,7 @@ export function PlayerProvider({ children }) {
         audio.dataset.currentStream = fallback;
         audio.src = fallback;
         audio.load();
-        audio.play().catch(e => console.log('Fallback retry failed:', e.message));
+        audio.play().catch(err2 => console.log('Fallback retry failed:', err2.message));
         return;
       }
       if (track?.isLocal) {
@@ -1115,22 +1209,28 @@ export function PlayerProvider({ children }) {
       }
     };
 
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('durationchange', onDurationChange);
-    audio.addEventListener('loadedmetadata', onLoadedMetadata);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onError);
+    for (const el of elements) {
+      if (!el) continue;
+      el.addEventListener('play', onPlay);
+      el.addEventListener('pause', onPause);
+      el.addEventListener('timeupdate', onTimeUpdate);
+      el.addEventListener('durationchange', onDurationChange);
+      el.addEventListener('loadedmetadata', onLoadedMetadata);
+      el.addEventListener('ended', onEnded);
+      el.addEventListener('error', onError);
+    }
 
     return () => {
-      audio.removeEventListener('play', onPlay);
-      audio.removeEventListener('pause', onPause);
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('durationchange', onDurationChange);
-      audio.removeEventListener('loadedmetadata', onLoadedMetadata);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('error', onError);
+      for (const el of elements) {
+        if (!el) continue;
+        el.removeEventListener('play', onPlay);
+        el.removeEventListener('pause', onPause);
+        el.removeEventListener('timeupdate', onTimeUpdate);
+        el.removeEventListener('durationchange', onDurationChange);
+        el.removeEventListener('loadedmetadata', onLoadedMetadata);
+        el.removeEventListener('ended', onEnded);
+        el.removeEventListener('error', onError);
+      }
     };
   }, [isConnected, serverUrl, token, updateDiscord, flushListeningTime, getDisplayedDuration, applyGains, maybeScrobble, showToast]);
 
@@ -1171,18 +1271,24 @@ export function PlayerProvider({ children }) {
         rgGainRef.current = computeReplayGain(merged, settingsRef.current.replayGainMode);
         applyGains();
 
-        const audio = audioRef.current;
-        if (merged.streamUrl && !merged.unsupported) {
-          const needsCors = !!graphRef.current || settingsRef.current.eqEnabled;
-          if (needsCors) audio.crossOrigin = 'anonymous';
+        const restoreOnline = isOnlineTrack(merged);
+        let restoreUseGraph = false;
+        if (!restoreOnline && settingsRef.current.eqEnabled) {
+          restoreUseGraph = !!ensureAudioGraph();
+        }
+        const audio = selectAudioElement(restoreUseGraph);
+        if (merged.streamUrl && !merged.unsupported && !isLiveTrack(merged)) {
+          if (restoreUseGraph) audio.crossOrigin = 'anonymous';
           else audio.removeAttribute('crossorigin');
           pendingRestoreRef.current = { id: merged.id, time: savedTime };
           audio.dataset.currentStream = merged.streamUrl;
           audio.dataset.fallbackUrl = merged.fallbackUrl || '';
           audio.dataset.streamUrl = merged.streamUrl;
+          audio.dataset.triedFallback = '0';
           audio.src = merged.streamUrl;
           audio.load();
         }
+        applyGains();
         if (merged.isLocal && merged.localPath && window.electronAPI?.getLocalLyrics) {
           window.electronAPI.getLocalLyrics(merged.localPath).then(lrc => {
             if (!cancelled && lrc && currentTrackRef.current?.id === merged.id) setLyrics(parseLrc(lrc));
@@ -1233,7 +1339,7 @@ export function PlayerProvider({ children }) {
   // Jellyfin progress report
   useEffect(() => {
     if (scrobbleTimerRef.current) clearInterval(scrobbleTimerRef.current);
-    if (isPlaying && isConnected && currentTrack && !isLocalTrack(currentTrack)) {
+    if (isPlaying && isConnected && currentTrack && isJellyfinTrack(currentTrack)) {
       scrobbleTimerRef.current = setInterval(() => {
         reportPlaybackProgress(serverUrl, token, currentTrack.id, currentTimeRef.current, false);
       }, 10000);
@@ -1251,32 +1357,40 @@ export function PlayerProvider({ children }) {
 
   // Audio settings: EQ
   useEffect(() => {
+    const track = currentTrackRef.current;
+    // Online/live streams bypass the Web Audio graph entirely (no CORS requirement).
+    if (!track || isOnlineTrack(track)) {
+      applyGains();
+      return;
+    }
     const graph = graphRef.current;
     if (settings.eqEnabled) {
-      if (!graph) {
-        // Reload current source in CORS mode so Web Audio can process it
-        const audio = audioRef.current;
-        const track = currentTrackRef.current;
+      const g = graph?.connected ? graph : ensureAudioGraph();
+      if (g && audioRef.current !== graphAudioRef.current) {
+        // Move EQ-capable playback onto the graph element, reloading the source
+        // with CORS so Web Audio can process it.
+        const prevAudio = audioRef.current;
         const wasPlaying = isPlayingRef.current;
         const rel = Math.max(0, (currentTimeRef.current || 0));
-        if (track?.streamUrl && !track.unsupported && audio.src) {
-          audio.crossOrigin = 'anonymous';
-          const g = ensureAudioGraph();
-          if (g) {
-            audio.src = audio.dataset.currentStream || track.streamUrl;
-            audio.load();
-            pendingRestoreRef.current = { id: track.id, time: rel };
-            if (wasPlaying) audio.play().catch(() => {});
-          }
-        } else {
-          ensureAudioGraph();
+        const nextAudio = selectAudioElement(true);
+        nextAudio.crossOrigin = 'anonymous';
+        nextAudio.dataset.fallbackUrl = track.fallbackUrl || prevAudio?.dataset?.fallbackUrl || '';
+        nextAudio.dataset.streamUrl = track.streamUrl || '';
+        nextAudio.dataset.triedFallback = '0';
+        const src = prevAudio?.dataset?.currentStream || track.streamUrl;
+        if (src && !track.unsupported) {
+          nextAudio.dataset.currentStream = src;
+          nextAudio.src = src;
+          nextAudio.load();
+          pendingRestoreRef.current = { id: track.id, time: rel };
+          if (wasPlaying) nextAudio.play().catch(() => {});
         }
       }
-      const g = graphRef.current;
-      if (g) {
-        if (g.ctx.state === 'suspended') g.ctx.resume().catch(() => {});
+      const gg = graphRef.current;
+      if (gg) {
+        if (gg.ctx.state === 'suspended') gg.ctx.resume().catch(() => {});
         const gains = settings.eqGains || [];
-        g.filters.forEach((f, i) => {
+        gg.filters.forEach((f, i) => {
           const v = Number(gains[i]) || 0;
           f.gain.value = settings.eqEnabled ? Math.max(-12, Math.min(12, v)) : 0;
         });
@@ -1285,15 +1399,16 @@ export function PlayerProvider({ children }) {
       graph.filters.forEach(f => { f.gain.value = 0; });
     }
     applyGains();
-  }, [settings.eqEnabled, settings.eqGains, ensureAudioGraph, applyGains]);
+  }, [settings.eqEnabled, settings.eqGains, currentTrack?.id, ensureAudioGraph, applyGains, selectAudioElement]);
 
   // Audio settings: output device
   useEffect(() => {
-    const audio = audioRef.current;
-    if (typeof audio.setSinkId !== 'function') return;
-    audio.setSinkId(settings.outputDeviceId || '').catch(err => {
-      console.warn('Output device could not be set:', err?.message);
-    });
+    for (const audio of [directAudioRef.current, graphAudioRef.current]) {
+      if (!audio || typeof audio.setSinkId !== 'function') continue;
+      audio.setSinkId(settings.outputDeviceId || '').catch(err => {
+        console.warn('Output device could not be set:', err?.message);
+      });
+    }
   }, [settings.outputDeviceId]);
 
   // Sleep timer countdown
@@ -1336,7 +1451,7 @@ export function PlayerProvider({ children }) {
         hasStartedRef.current = false;
         currentTimeRef.current = 0;
         setCurrentTime(0);
-        if (isConnected && track && !isLocalTrack(track)) {
+        if (isConnected && track && isJellyfinTrack(track)) {
           reportPlaybackStopped(serverUrl, token, track.id, 0);
         }
       }

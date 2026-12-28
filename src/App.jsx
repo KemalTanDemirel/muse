@@ -28,6 +28,8 @@ import LocalPlaylistView from './views/LocalPlaylistView';
 import SmartListView from './views/SmartListView';
 import StatsView from './views/StatsView';
 import SettingsView from './views/SettingsView';
+import RadioView from './views/RadioView';
+import DiscoverView from './views/DiscoverView';
 
 import { useAuth } from './context/AuthContext';
 import { usePlayer } from './context/PlayerContext';
@@ -680,6 +682,10 @@ export default function App() {
               onSelectArtist={handleSelectArtist}
             />
           )}
+
+          {currentView === 'radio' && <RadioView />}
+
+          {currentView === 'discover' && <DiscoverView />}
 
           {currentView === 'library' && (
             <LibraryView

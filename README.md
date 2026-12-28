@@ -95,6 +95,12 @@ Kendi ev sunucunuzda (NAS, Raspberry Pi, Home Server veya yerel PC) barındırd�
   - Sanal kaydırmalı parça tablosu, anlık ve bulanık arama + arama geçmişi, sanatçı / albüm / tür / yıl filtreleri.
   - 4 tema (Koyu, Gece Yarısı, AMOLED, Açık) ve Türkçe / İngilizce dil değiştirme.
 
+- 🌐 **Keşif Merkezi – Çevrimiçi Kaynaklar (v1.7):**
+  - **Canlı Radyo (Radio Browser):** API anahtarı gerektirmeyen ücretsiz radyo dizini; ülke / tür / dil etiketleri, arama, sıralama, favori istasyonlar ve son dinlenenler. Canlı yayın modunda tekli kuyruk, sarma / ileri-geri / tekrar yok, `LIVE` rozeti; Jellyfin raporlama, Last.fm, istatistik ve EQ grafiği devre dışı.
+  - **Audius:** API anahtarsız ücretsiz çevrimiçi müzik akışı; trend parçalar (tür filtresiyle) ve arama, doğrudan çalma, kuyruk ve çevrimdışı indirme.
+  - **Internet Archive:** Kamu malı / Creative Commons ses arşivi; indirme sayısı veya tarihe göre sıralama, koleksiyon içi parça listesi, albümü topluca çalma ve çevrimdışı indirme.
+  - Çevrimiçi parçalar (Arşiv / Audius) indirildiğinde güvenli dosya adı (sanitize + hash) ile `offline_music` klasöründe saklanır; internet olmadan da dinlenebilir. Jellyfin ve yerel kütüphane davranışı değişmez.
+
 ---
 
 ## 🛠️ Sistem Gereksinimleri
@@ -179,18 +185,21 @@ muse/
 │   │   ├── storage.js        # LocalStorage, ayarlar, geçmiş, istatistik
 │   │   ├── recommendation.js # Skor tabanlı öneri motoru
 │   │   ├── search.js         # Normalize + bulanık arama ve filtreler
-│   │   ├── trackUtils.js     # Yerel albüm/sanatçı türetme, yardımcılar
+│   │   ├── trackUtils.js     # Kaynak modeli (Jellyfin/yerel/radyo/arşiv/Audius), albüm/sanatçı türetme, yardımcılar
+│   │   ├── radio.js          # Radio Browser API (canlı radyo, yansı yedekli)
+│   │   ├── archive.js        # Internet Archive ses arama / parça listesi / akış adresi
+│   │   ├── audius.js         # Audius trend / arama / akış host çözümleme
 │   │   ├── m3u.js            # M3U/M3U8 parser & üretici
 │   │   ├── i18n.js           # Türkçe / İngilizce sözlük
 │   │   └── events.js         # APP_EVENTS olay adları
-│   ├── views/              # Home, Search, Library, Album, Artist, Playlist, LocalPlaylist, Playlists, SmartList, Stats, Settings, Favorites, Offline
+│   ├── views/              # Home, Search, Library, Album, Artist, Playlist, LocalPlaylist, Playlists, SmartList, Stats, Settings, Favorites, Offline, Radio, Discover
 │   ├── index.css           # Tema değişkenleri (dark/midnight/amoled/light) + bileşen stilleri
 │   ├── App.jsx             # Yönlendirici, tarama/izleme, sürükle-bırak, modallar
 │   └── main.jsx            # Auth > Settings > Toast > Playlist > Player provider zinciri
 ├── .github/
 │   └── workflows/
 │       └── release.yml     # master push -> otomatik build + gh release ile GitHub Release (exe, blockmap, latest.yml)
-├── package.json            # v1.6.1, electron-builder 26.18.0, publish github (releaseType: release), NSIS (createDesktopShortcut: always), asarUnpack (ffmpeg-static), fileAssociations
+├── package.json            # v1.7.0, electron-builder 26.18.0, publish github (releaseType: release), NSIS (createDesktopShortcut: always), asarUnpack (ffmpeg-static), fileAssociations
 ├── vite.config.js
 └── README.md
 ```
@@ -199,6 +208,7 @@ muse/
 
 ## 🆕 Yenilikler
 
+- **v1.7.0** - Keşif Merkezi: Radyo (Radio Browser), Internet Archive ve Audius entegrasyonu (API anahtarsız, ücretsiz); canlı radyo modu (tekli kuyruk, sarma/ileri-geri/tekrar yok, LIVE rozeti, Jellyfin raporlama/Last.fm/istatistik/EQ devre dışı), radyo favorileri ve son dinlenenler (yedeklemeye dahil), Audius trend/arama, Internet Archive arama/koleksiyon/albüm çalma, çevrimiçi parçalar için güvenli çevrimdışı indirme (dosya adı sanitizasyonu, 300 MB sınırı, loopback SSRF koruması), TR/EN yeni arayüz metinleri
 - **v1.6.1** - Kurulum çökmesi düzeltildi (`electron-builder` 25.1.8 → 26.18.0; per-user NSIS `System.dll` 0xc0000005 hatası), CI yayını `gh release` ile (draft → publish, paralel publisher yarışı yok, `Muse-Setup-<sürüm>.exe`), otomatik güncelleme “Yeniden Başlat” sessiz kurulum + otomatik yeniden açılış (`quitAndInstall(true, true)`), masaüstü kısayolu garanti (`createDesktopShortcut: "always"`, kurulumda/ilk açılışta otomatik onarım ve Ayarlar > Masaüstü kısayolu butonu), kurulum/uninstall simgeleri
 - **v1.6.0** - Kapsamlı yerel müzik kütüphanesi (etiketler, kapaklar, önbellek, izleme, CUE), çalma listeleri + M3U, akıllı listeler, kuyruk düzenleme, toplu işlemler, oturum geri yükleme, kısayollar, uyku zamanlayıcısı, gapless/crossfade, ReplayGain, Web Audio EQ + çıkış cihazı, görselleştirici, yerel/gömülü şarkı sözleri, Last.fm scrobble, istatistik ekranı, benzer parçalarla otomatik devam, sürükle-bırak, "birlikte aç", etiket düzenleme + toplu yeniden adlandırma, ffmpeg dönüştürme, yedekleme, 4 tema, TR/EN dil, sanal kaydırmalı tablo, gelişmiş arama ve filtreler
 - **v1.5.0** - Otomatik GitHub Release CI (`release.yml` + `releaseType: release`), sağlam otomatik güncelleme bildirimi (“Yeniden Başlat”) ve manuel güncelleme kontrolü, albüm kapağı yetkilendirme düzeltmesi (`api_key`), çalma listesi şarkılarının yüklenmesi, sanatçı/albüm gezinme düzeltmeleri, Jellyfin lirik normalizasyonu, Range destekli yerel/çevrimdışı ses akışı, yerel kütüphane sekmesi + arama, mini player düzeni
@@ -214,7 +224,7 @@ muse/
 ## 🔒 Gizlilik ve Güvenlik
 
 - Tüm kimlik doğrulama anahtarları ve bağlantı bilgileri **yalnızca yerel bilgisayarınızda** (`localStorage` base64 obfuscation) tutulur.
-- Hiçbir üçüncü taraf sunucuya veya analitik servisine veri gönderilmez (Discord RPC ve Last.fm scrobble isteğe bağlı, GitHub updater sadece release kontrolü).
+- Hiçbir üçüncü taraf sunucuya veya analitik servisine veri gönderilmez (Discord RPC ve Last.fm scrobble isteğe bağlı, GitHub updater sadece release kontrolü). Keşif Merkezi özellikleri yalnızca siz kullandığınızda API anahtarı olmadan `radio-browser.info`, `archive.org` ve `audius.co` genel uç noktalarına sorgu gönderir; dinleme geçmişiniz bu servislere gönderilmez.
 - İndirilen şarkılar `userData/offline_music` klasöründe doğru MIME ile saklanır. Çalma listeleri, istatistikler, ayarlar ve yerel kütüphane önbelleği yalnızca `userData` altında tutulur.
 
 ---

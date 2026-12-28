@@ -9,7 +9,7 @@ import { usePlayer } from '../context/PlayerContext';
  */
 export default function Visualizer() {
   const { settings } = useSettings();
-  const { getAnalyser, isPlaying } = usePlayer();
+  const { getAnalyser, isPlaying, currentTrack } = usePlayer();
   const canvasRef = useRef(null);
   const rafRef = useRef(null);
   const isPlayingRef = useRef(isPlaying);
@@ -138,7 +138,7 @@ export default function Visualizer() {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
-  }, [settings.visualizerEnabled, settings.visualizerStyle, getAnalyser]);
+  }, [settings.visualizerEnabled, settings.visualizerStyle, getAnalyser, currentTrack?.id]);
 
   if (!settings.visualizerEnabled) return null;
 

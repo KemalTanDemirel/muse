@@ -1,6 +1,6 @@
 {
   "name": "muse-desktop",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "Spotify-like Desktop Music Player for Jellyfin & local music libraries (tags, artwork, playlists, EQ, lyrics, stats)",
   "main": "electron/main.cjs",
   "author": "Personal",

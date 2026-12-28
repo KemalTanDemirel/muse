@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { useSettings } from '../context/SettingsContext';
-import { formatTime, isLocalTrack } from '../services/trackUtils';
+import { formatTime, isLocalTrack, isLiveTrack, isOnlineTrack } from '../services/trackUtils';
 import { emitAppEvent, APP_EVENTS } from '../services/events';
 
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=120';
@@ -96,6 +96,8 @@ export default function PlayerBar({ isMini = false, onExpand }) {
   const isDownloaded = currentTrack && offlineTracks.some(tr => tr.id === currentTrack.id);
   const isDownloading = currentTrack && downloadingIds.has(currentTrack.id);
   const isLocal = currentTrack && isLocalTrack(currentTrack);
+  const isLive = currentTrack && isLiveTrack(currentTrack);
+  const isOnline = currentTrack && isOnlineTrack(currentTrack);
   const sleepActive = sleepTimer?.mode && sleepTimer.mode !== 'off';
 
   const getPercentFromEvent = (e, ref) => {
@@ -179,18 +181,21 @@ export default function PlayerBar({ isMini = false, onExpand }) {
                 {currentTrack.title}
                 {currentTrack.hasCue && <span className="mini-badge" style={{ marginLeft: 6 }}>CUE</span>}
               </span>
+              {isLive && <span className="live-badge" style={{ marginLeft: 6 }}>{t('radio.live')}</span>}
               <span className="player-artist" title={currentTrack.artist}>
                 {currentTrack.artist}
                 {currentTrack.album ? ` • ${currentTrack.album}` : ''}
               </span>
             </div>
-            <button
-              className={`player-fav-btn ${isFavorite ? 'active' : ''}`}
-              onClick={() => toggleFavorite(currentTrack)}
-              title={isFavorite ? t('player.favoriteRemove') : t('player.favoriteAdd')}
-            >
-              <Heart size={18} fill={isFavorite ? 'var(--color-primary)' : 'none'} />
-            </button>
+            {!isOnline && (
+              <button
+                className={`player-fav-btn ${isFavorite ? 'active' : ''}`}
+                onClick={() => toggleFavorite(currentTrack)}
+                title={isFavorite ? t('player.favoriteRemove') : t('player.favoriteAdd')}
+              >
+                <Heart size={18} fill={isFavorite ? 'var(--color-primary)' : 'none'} />
+              </button>
+            )}
           </>
         ) : (
           <div style={{ color: 'var(--color-text-subdued)', fontSize: '13px' }}>{t('player.selectTrack')}</div>
@@ -199,17 +204,21 @@ export default function PlayerBar({ isMini = false, onExpand }) {
 
       <div className="player-center">
         <div className="player-controls">
-          <button
-            className={`ctrl-btn ${isShuffle ? 'active' : ''}`}
-            onClick={toggleShuffle}
-            title={t('player.shuffle')}
-          >
-            <Shuffle size={16} />
-          </button>
+          {!isLive && (
+            <>
+              <button
+                className={`ctrl-btn ${isShuffle ? 'active' : ''}`}
+                onClick={toggleShuffle}
+                title={t('player.shuffle')}
+              >
+                <Shuffle size={16} />
+              </button>
 
-          <button className="ctrl-btn" onClick={prevTrack} title={t('player.prev')}>
-            <SkipBack size={20} />
-          </button>
+              <button className="ctrl-btn" onClick={prevTrack} title={t('player.prev')}>
+                <SkipBack size={20} />
+              </button>
+            </>
+          )}
 
           <button
             className="play-pause-main-btn"
@@ -219,20 +228,30 @@ export default function PlayerBar({ isMini = false, onExpand }) {
             {isPlaying ? <Pause size={18} fill="#000" /> : <Play size={18} fill="#000" style={{ marginLeft: '2px' }} />}
           </button>
 
-          <button className="ctrl-btn" onClick={nextTrack} title={t('player.next')}>
-            <SkipForward size={20} />
-          </button>
+          {!isLive && (
+            <>
+              <button className="ctrl-btn" onClick={nextTrack} title={t('player.next')}>
+                <SkipForward size={20} />
+              </button>
 
-          <button
-            className={`ctrl-btn ${repeatMode !== 'off' ? 'active' : ''}`}
-            onClick={toggleRepeat}
-            title={`${t('player.repeat')}: ${repeatMode}`}
-          >
-            {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
-          </button>
+              <button
+                className={`ctrl-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+                onClick={toggleRepeat}
+                title={`${t('player.repeat')}: ${repeatMode}`}
+              >
+                {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
+              </button>
+            </>
+          )}
         </div>
 
-        <div className="playback-bar">
+        {isLive ? (
+          <div className="player-live-row">
+            <span className="live-badge">{t('radio.live')}</span>
+            <span className="playback-time">{formatTime(currentTime)}</span>
+          </div>
+        ) : (
+          <div className="playback-bar">
           <span className="playback-time">
             {formatTime(isSeeking ? seekValue : currentTime)}
           </span>
@@ -254,7 +273,8 @@ export default function PlayerBar({ isMini = false, onExpand }) {
           </div>
 
           <span className="playback-time">{formatTime(duration)}</span>
-        </div>
+          </div>
+        )}
       </div>
 
       <div className="player-right">
@@ -327,7 +347,7 @@ export default function PlayerBar({ isMini = false, onExpand }) {
           </>
         )}
 
-        {currentTrack && !isLocal && (
+        {currentTrack && !isLocal && !isLive && (
           <button
             className={`ctrl-btn ${isDownloaded ? 'active' : ''}`}
             onClick={() => {
@@ -346,13 +366,15 @@ export default function PlayerBar({ isMini = false, onExpand }) {
           </button>
         )}
 
-        <button
-          className={`ctrl-btn ${showLyrics ? 'active' : ''}`}
-          onClick={() => setShowLyrics(!showLyrics)}
-          title={t('player.lyrics')}
-        >
-          <Mic2 size={18} />
-        </button>
+        {!isLive && (
+          <button
+            className={`ctrl-btn ${showLyrics ? 'active' : ''}`}
+            onClick={() => setShowLyrics(!showLyrics)}
+            title={t('player.lyrics')}
+          >
+            <Mic2 size={18} />
+          </button>
+        )}
 
         <button
           className={`ctrl-btn ${showQueue ? 'active' : ''}`}

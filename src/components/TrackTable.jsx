@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { useSettings } from '../context/SettingsContext';
-import { formatTime, isLocalTrack as checkLocalTrack } from '../services/trackUtils';
+import { formatTime, isLocalTrack as checkLocalTrack, isLiveTrack, isOnlineTrack } from '../services/trackUtils';
 import { emitAppEvent, APP_EVENTS } from '../services/events';
 
 const ROW_HEIGHT = 56;
@@ -180,6 +180,11 @@ export default function TrackTable({
   const menuTargets = menuTrack ? getTargets(menuTrack) : [];
   const menuTrackLocal = menuTrack ? checkLocalTrack(menuTrack) : false;
   const menuLocalTargets = menuTargets.filter(checkLocalTrack);
+  const menuTrackLive = menuTrack ? isLiveTrack(menuTrack) : false;
+  const menuTrackOnline = menuTrack ? isOnlineTrack(menuTrack) : false;
+  const menuHasLive = menuTargets.some(isLiveTrack);
+
+  const selectionHasLive = selectedTracks.some(isLiveTrack);
 
   return (
     <div className="vt-wrap">
@@ -188,14 +193,18 @@ export default function TrackTable({
           <span className="bulk-count"><CheckSquare size={15} /> {selected.size} {t('track.selected')}</span>
           <div className="bulk-actions">
             <button className="bulk-btn" onClick={handleBulkPlay}><Play size={13} /> {t('track.playSelected')}</button>
-            <button className="bulk-btn" onClick={() => { addToQueue(selectedTracks); setSelected(new Set()); }}><ListPlus size={13} /> {t('track.addSelectedToQueue')}</button>
-            <button className="bulk-btn" onClick={() => handleAddToPlaylist(selectedTracks)}><ListMusicIcon /> {t('track.addSelectedToPlaylist')}</button>
-            <button className="bulk-btn" onClick={() => handleEditTags(selectedTracks)}><Tags size={13} /> {t('track.editSelectedTags')}</button>
-            {selectedTracks.some(checkLocalTrack) && (
-              <button className="bulk-btn" onClick={() => handleRename(selectedTracks)}><Pencil size={13} /> {t('track.renameFiles')}</button>
-            )}
-            {selectedTracks.some(tr => tr.unsupported) && (
-              <button className="bulk-btn" onClick={() => handleConvert(selectedTracks)}><FileAudio size={13} /> {t('track.convert')}</button>
+            {!selectionHasLive && (
+              <>
+                <button className="bulk-btn" onClick={() => { addToQueue(selectedTracks); setSelected(new Set()); }}><ListPlus size={13} /> {t('track.addSelectedToQueue')}</button>
+                <button className="bulk-btn" onClick={() => handleAddToPlaylist(selectedTracks)}><ListMusicIcon /> {t('track.addSelectedToPlaylist')}</button>
+                <button className="bulk-btn" onClick={() => handleEditTags(selectedTracks)}><Tags size={13} /> {t('track.editSelectedTags')}</button>
+                {selectedTracks.some(checkLocalTrack) && (
+                  <button className="bulk-btn" onClick={() => handleRename(selectedTracks)}><Pencil size={13} /> {t('track.renameFiles')}</button>
+                )}
+                {selectedTracks.some(tr => tr.unsupported) && (
+                  <button className="bulk-btn" onClick={() => handleConvert(selectedTracks)}><FileAudio size={13} /> {t('track.convert')}</button>
+                )}
+              </>
             )}
             <button className="bulk-btn ghost" onClick={() => setSelected(new Set())}><ListX size={13} /> {t('track.clearSelection')}</button>
           </div>
@@ -229,6 +238,8 @@ export default function TrackTable({
             const isDownloaded = offlineTracks.some(x => x.id === track.id);
             const isDownloading = downloadingIds.has(track.id);
             const isLocalTrack = checkLocalTrack(track);
+            const isLive = isLiveTrack(track);
+            const isOnline = isOnlineTrack(track);
             const isSelected = selected.has(track.id);
 
             return (
@@ -314,7 +325,7 @@ export default function TrackTable({
 
                 <div className="vt-cell right">
                   <div className="vt-actions">
-                    {!isLocalTrack && (
+                    {!isLocalTrack && !isLive && (
                       <button
                         className="action-icon-btn"
                         onClick={(e) => {
@@ -331,16 +342,18 @@ export default function TrackTable({
                             : <Download size={15} />}
                       </button>
                     )}
-                    <button
-                      className={`action-icon-btn ${isFav ? 'active' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavorite(track);
-                      }}
-                      title={isFav ? t('player.favoriteRemove') : t('player.favoriteAdd')}
-                    >
-                      <Heart size={15} fill={isFav ? 'var(--color-primary)' : 'none'} />
-                    </button>
+                    {!isOnline && (
+                      <button
+                        className={`action-icon-btn ${isFav ? 'active' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavorite(track);
+                        }}
+                        title={isFav ? t('player.favoriteRemove') : t('player.favoriteAdd')}
+                      >
+                        <Heart size={15} fill={isFav ? 'var(--color-primary)' : 'none'} />
+                      </button>
+                    )}
                     <button
                       className="action-icon-btn"
                       onClick={(e) => openMenu(e, track)}
@@ -351,7 +364,9 @@ export default function TrackTable({
                   </div>
                 </div>
 
-                <div className="vt-cell right track-duration">{formatTime(track.duration)}</div>
+                <div className="vt-cell right track-duration">
+                  {isLive ? <span className="live-badge">{t('radio.live')}</span> : formatTime(track.duration)}
+                </div>
               </div>
             );
           })}
@@ -370,16 +385,22 @@ export default function TrackTable({
               <Play size={15} /> {currentTrack?.id === menuTrack.id && isPlaying ? t('common.pause') : t('common.play')}
             </button>
           )}
-          <button className="context-item" onClick={() => { setMenu(null); addToQueue(menuTargets); }}>
-            <ListPlus size={15} /> {t('track.addToQueue')}{menuTargets.length > 1 ? ` (${menuTargets.length})` : ''}
-          </button>
-          <button className="context-item" onClick={() => { setMenu(null); playNext(menuTargets); }}>
-            <ListEnd size={15} /> {t('track.playNext')}
-          </button>
-          <button className="context-item" onClick={() => { setMenu(null); handleAddToPlaylist(menuTargets); }}>
-            <ListMusicIcon /> {t('track.addToPlaylist')}
-          </button>
-          {menuTargets.length <= 1 && (
+          {!menuHasLive && (
+            <button className="context-item" onClick={() => { setMenu(null); addToQueue(menuTargets); }}>
+              <ListPlus size={15} /> {t('track.addToQueue')}{menuTargets.length > 1 ? ` (${menuTargets.length})` : ''}
+            </button>
+          )}
+          {!menuHasLive && (
+            <button className="context-item" onClick={() => { setMenu(null); playNext(menuTargets); }}>
+              <ListEnd size={15} /> {t('track.playNext')}
+            </button>
+          )}
+          {!menuHasLive && (
+            <button className="context-item" onClick={() => { setMenu(null); handleAddToPlaylist(menuTargets); }}>
+              <ListMusicIcon /> {t('track.addToPlaylist')}
+            </button>
+          )}
+          {!menuTrackLive && !menuTrackOnline && menuTargets.length <= 1 && (
             <button className="context-item" onClick={() => { setMenu(null); toggleFavorite(menuTrack); }}>
               <Heart size={15} /> {favorites.includes(menuTrack.id) ? t('track.unfavorite') : t('track.favorite')}
             </button>

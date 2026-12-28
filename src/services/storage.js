@@ -2,6 +2,8 @@
  * Local Storage and Cache Manager - with safe handling and light obfuscation for server config
  */
 
+import { compactTrack } from './trackUtils';
+
 const STORAGE_KEYS = {
   SERVER_CONFIG: 'muse_server_config',
   VOLUME: 'muse_volume',
@@ -15,6 +17,8 @@ const STORAGE_KEYS = {
   STATS: 'muse_listening_stats',
   SETTINGS: 'muse_settings',
   SEARCH_HISTORY: 'muse_search_history',
+  RADIO_FAVORITES: 'muse_radio_favorites',
+  RADIO_RECENT: 'muse_radio_recent',
 };
 
 // Simple base64 obfuscation to avoid plain-text token in devtools at a glance
@@ -88,6 +92,8 @@ function compactStatsTrack(track) {
     fallbackUrl: track.fallbackUrl || '',
     container: track.container || '',
     isLocal: !!track.isLocal,
+    source: track.source || '',
+    isLive: !!track.isLive,
     localPath: track.localPath || '',
     unsupported: !!track.unsupported,
   };
@@ -323,6 +329,75 @@ export const Storage = {
     try { localStorage.removeItem(STORAGE_KEYS.SEARCH_HISTORY); } catch {}
   },
 
+  /* ------------------------------- Radio ---------------------------------- */
+
+  getRadioFavorites() {
+    const data = getJson(STORAGE_KEYS.RADIO_FAVORITES, []);
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
+      .slice(0, 200);
+  },
+
+  saveRadioFavorites(list) {
+    if (!Array.isArray(list)) return false;
+    const deduped = [];
+    const seen = new Set();
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || seen.has(item.id)) continue;
+      seen.add(item.id);
+      deduped.push(item);
+    }
+    return safeSet(STORAGE_KEYS.RADIO_FAVORITES, JSON.stringify(deduped.slice(0, 200)));
+  },
+
+  saveRadioRecent(list) {
+    if (!Array.isArray(list)) return false;
+    const deduped = [];
+    const seen = new Set();
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || seen.has(item.id)) continue;
+      seen.add(item.id);
+      deduped.push(item);
+    }
+    return safeSet(STORAGE_KEYS.RADIO_RECENT, JSON.stringify(deduped.slice(0, 50)));
+  },
+
+  toggleRadioFavorite(track) {
+    const id = track?.id;
+    if (typeof id !== 'string') return this.getRadioFavorites();
+    const current = this.getRadioFavorites();
+    const next = current.some(item => item.id === id)
+      ? current.filter(item => item.id !== id)
+      : [compactTrack(track), ...current].filter(Boolean).slice(0, 200);
+    this.saveRadioFavorites(next);
+    return next;
+  },
+
+  isRadioFavorite(id) {
+    if (typeof id !== 'string') return false;
+    return this.getRadioFavorites().some(item => item.id === id);
+  },
+
+  getRadioRecent() {
+    const data = getJson(STORAGE_KEYS.RADIO_RECENT, []);
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
+      .slice(0, 50);
+  },
+
+  pushRadioRecent(track) {
+    const compact = compactTrack(track);
+    if (!compact || typeof compact.id !== 'string') return;
+    const next = [compact, ...this.getRadioRecent().filter(item => item.id !== compact.id)].slice(0, 50);
+    safeSet(STORAGE_KEYS.RADIO_RECENT, JSON.stringify(next));
+  },
+
+  clearRadioRecent() {
+    try { localStorage.removeItem(STORAGE_KEYS.RADIO_RECENT); } catch {}
+  },
+
   /* ------------------------------ Backup --------------------------------- */
 
   exportData() {
@@ -336,6 +411,8 @@ export const Storage = {
       settings: this.getSettings(),
       searchHistory: this.getSearchHistory(),
       playHistory: this.getPlayHistory(),
+      radioFavorites: this.getRadioFavorites(),
+      radioRecent: this.getRadioRecent(),
       volume: this.getVolume(),
       muted: this.getMuted(),
       shuffle: this.getShuffle(),
@@ -358,6 +435,8 @@ export const Storage = {
     if (data.settings && typeof data.settings === 'object') { this.saveSettings(data.settings); applied++; }
     if (Array.isArray(data.searchHistory)) { safeSet(STORAGE_KEYS.SEARCH_HISTORY, JSON.stringify(data.searchHistory.slice(0, 12))); applied++; }
     if (Array.isArray(data.playHistory)) { safeSet(STORAGE_KEYS.PLAY_HISTORY, JSON.stringify(data.playHistory.slice(0, 200))); applied++; }
+    if (Array.isArray(data.radioFavorites)) { this.saveRadioFavorites(data.radioFavorites); applied++; }
+    if (Array.isArray(data.radioRecent)) { this.saveRadioRecent(data.radioRecent); applied++; }
     if (Number.isFinite(Number(data.volume))) this.setVolume(data.volume);
     if (typeof data.muted === 'boolean') this.setMuted(data.muted);
     if (typeof data.shuffle === 'boolean') this.setShuffle(data.shuffle);
